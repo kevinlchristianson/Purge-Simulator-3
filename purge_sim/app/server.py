@@ -97,6 +97,24 @@ class App:
             return 200, ws.save(overwrite=bool(d.get("overwrite")), **_meta_args(d))
         if route == ("POST", "/api/scenario/import"):
             return self._import(q, body)
+        if route == ("POST", "/api/import/stage"):
+            return self._stage_import(q, body)
+        if route == ("POST", "/api/import/plan"):
+            d = j()
+            return 200, ws.plan_import(d.get("token", ""), d.get("choices") or {})
+        if route == ("POST", "/api/import/cancel"):
+            return 200, ws.cancel_import(j().get("token", ""))
+        if route == ("POST", "/api/import/create"):
+            d = j()
+            fetch = d.get("fetch_elevation")
+            try:
+                return 200, ws.new_from_setup(d.get("token", ""), d.get("choices") or {}, d.get("name", ""),
+                                              fetch_elevation=None if fetch is None else bool(fetch),
+                                              spacing_ft=float(d.get("spacing_ft") or DEFAULT_SPACING_FT),
+                                              client=d.get("client", ""), pipeline=d.get("pipeline", ""))
+            except ElevationConfirmNeeded as e:
+                return 409, {"error": str(e), "needs_elevation_confirm": True,
+                             "points": e.points, "length_mi": round(e.length_mi, 2)}
         if route == ("GET", "/api/intake"):
             return 200, ws.intake_view()
         if route == ("POST", "/api/intake"):
@@ -187,12 +205,10 @@ class App:
             except OSError:
                 pass
 
-    def _import(self, q: dict, body: bytes) -> Tuple[int, object]:
-        """?fetch_elevation=1 confirms a USGS lookup the user was asked about (409 below).
-        Several files go in one body, back to back, with ?sizes=n1,n2,... and
-        ?filenames=a|b|... (the first is the main file; the rest are read with it, KMZ/KML only)."""
-        kind = q.get("kind", "") or "auto"
-        fetch = {"1": True, "0": False}.get(q.get("fetch_elevation", ""))
+    def _split_files(self, q: dict, body: bytes, tmp_dir: str):
+        """Several files go in one body, back to back, with ?sizes=n1,n2,... and
+        ?filenames=a|b|...; one file with ?filename=. Writes each to tmp_dir; returns
+        (paths, names)."""
         if not body:
             raise InputError("no file received")
         if q.get("sizes"):
@@ -205,20 +221,28 @@ class App:
                 raise InputError("the uploaded files don't match their sizes")
         else:
             names, sizes = [os.path.basename(q.get("filename", "upload"))], [len(body)]
-        tmp_dir = tempfile.mkdtemp(prefix="purge_import_")
         paths, at = [], 0
+        for i, (filename, n) in enumerate(zip(names, sizes)):
+            filename = filename or "upload"
+            if not os.path.splitext(filename)[1]:
+                filename += ".dat"
+            sub = os.path.join(tmp_dir, str(i))   # same name twice can't collide
+            os.mkdir(sub)
+            tmp = os.path.join(sub, filename)
+            with open(tmp, "wb") as f:
+                f.write(body[at:at + n])
+            at += n
+            paths.append(tmp)
+        return paths, names
+
+    def _import(self, q: dict, body: bytes) -> Tuple[int, object]:
+        """?fetch_elevation=1 confirms a USGS lookup the user was asked about (409 below).
+        The first file is the main one; the rest are read with it, KMZ/KML only."""
+        kind = q.get("kind", "") or "auto"
+        fetch = {"1": True, "0": False}.get(q.get("fetch_elevation", ""))
+        tmp_dir = tempfile.mkdtemp(prefix="purge_import_")
         try:
-            for i, (filename, n) in enumerate(zip(names, sizes)):
-                filename = filename or "upload"
-                if not os.path.splitext(filename)[1]:
-                    filename += ".dat"
-                sub = os.path.join(tmp_dir, str(i))   # same name twice can't collide
-                os.mkdir(sub)
-                tmp = os.path.join(sub, filename)
-                with open(tmp, "wb") as f:
-                    f.write(body[at:at + n])
-                at += n
-                paths.append(tmp)
+            paths, names = self._split_files(q, body, tmp_dir)
             return 200, self.ws.new_from_import(paths[0], kind, q.get("name") or os.path.splitext(names[0])[0],
                                                 fetch_elevation=fetch,
                                                 spacing_ft=float(q.get("spacing_ft") or DEFAULT_SPACING_FT),
@@ -226,6 +250,15 @@ class App:
         except ElevationConfirmNeeded as e:
             return 409, {"error": str(e), "needs_elevation_confirm": True,
                          "points": e.points, "length_mi": round(e.length_mi, 2)}
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def _stage_import(self, q: dict, body: bytes) -> Tuple[int, object]:
+        """KMZ / KML files for the import setup page; they are read here and kept in memory."""
+        tmp_dir = tempfile.mkdtemp(prefix="purge_stage_")
+        try:
+            paths, names = self._split_files(q, body, tmp_dir)
+            return 200, self.ws.stage_import(paths, names)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 

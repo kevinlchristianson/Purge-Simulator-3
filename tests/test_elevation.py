@@ -670,3 +670,98 @@ def test_several_files_still_ask_before_elevation_lookup(tmp_path, dem):
     assert code == 409 and body["needs_elevation_confirm"] and dem.points == 0
     code, body = app.handle("POST", "/api/scenario/import", {**q, "fetch_elevation": ["1"]}, b"".join(blobs))
     assert code == 200
+
+
+# ------------------------------------- import setup page (app/import_setup.py)
+
+# Powder to Reynolds in miniature: two lines drawn out of their junction's direction, Reynolds Station
+# pin at the south-east end, Launcher pin part way up the long line, no Start / End names.
+PR_REY = (44.517, -104.959)
+PR_JCT = (44.658, -104.949)
+PR_SHEP = [PR_REY, (44.60, -104.95), PR_JCT]
+PR_BITTER = [PR_JCT, (44.80, -105.20), (44.86, -105.372), (44.937, -105.616)]
+PR_PINS = [("Reynolds Station", 44.5171, -104.9594), ("Launcher", 44.8605, -105.372)]
+PR_LATERAL = [(44.70, -105.30), (44.75, -105.40)]
+
+
+def _pr_kmz(tmp_path, lateral=False):
+    lines = [("SHEPHERD UNIT", PR_SHEP), ("BITTER CREEK", PR_BITTER)] + ([("Lateral", PR_LATERAL)] if lateral else [])
+    return write_multi_kmz(tmp_path / "Powder to Reynolds.kmz", lines, PR_PINS)
+
+
+def test_setup_plan_defaults_launcher_to_station_at_far_end(tmp_path):
+    from purge_sim.app import import_setup as I
+    token, st = I.stage([_pr_kmz(tmp_path)])
+    p = I.plan(st)
+    sm = p["summary"]
+    assert not p["errors"] and [l["in_route"] for l in p["lines"]] == [True, True]
+    assert (sm["launch_name"], sm["stop_name"]) == ("Launcher", "Reynolds Station")
+    assert sm["reversed"] and sm["direction"].endswith("to southeast")
+    assert sm["behind_launch_mi"] > 5 and sm["past_stop_mi"] < 0.05
+    assert sm["purge_mi"] == pytest.approx(sm["route_mi"] - sm["behind_launch_mi"] - sm["past_stop_mi"], abs=0.02)
+    assert p["route"]["mp"][0] == 0 and p["route"]["latlon"][0][1] == pytest.approx(-105.616, abs=1e-3)
+    assert len(p["joins"]) == 1 and "Reynolds Station" in p["ends"]["a"]["label"]
+    # swapping launch and stop turns the route round
+    q = I.plan(st, {"launch": p["choices"]["stop"], "stop": p["choices"]["launch"]})
+    assert not q["summary"]["reversed"] and q["summary"]["purge_mi"] == pytest.approx(sm["purge_mi"], abs=0.01)
+    assert q["summary"]["past_stop_mi"] == pytest.approx(sm["behind_launch_mi"], abs=0.02)
+
+
+def test_setup_plan_lines_points_and_errors(tmp_path):
+    from purge_sim.app import import_setup as I
+    token, st = I.stage([_pr_kmz(tmp_path, lateral=True)])
+    p = I.plan(st)
+    assert p["left_out"] == [2] and not p["lines"][2]["in_route"] and p["lines"][2]["included"]
+    # only the long line: Reynolds Station is now ~10 mi off the route, so it can't be the stop
+    q = I.plan(st, {"lines": [1], "launch": {"pin": 1}, "stop": {"pin": 0}})
+    assert any("off the route" in e for e in q["errors"]) and len(q["order"]) == 1
+    # a point clicked on the map, and an endpoint before the stop
+    r = I.plan(st, {"launch": {"pin": 1}, "stop": {"lat": 44.60, "lon": -104.9505}})
+    assert not r["errors"] and r["summary"]["past_stop_mi"] > 5
+    r = I.plan(st, {"launch": {"pin": 1}, "stop": {"lat": 44.60, "lon": -104.9505}, "endpoint": {"pin": 1}})
+    assert any("before the pig stop" in e for e in r["errors"])
+    with pytest.raises(I.SetupError):
+        I.route_profile(st, {"launch": {"pin": 1}, "stop": {"pin": 1}})
+
+
+def test_setup_creates_scenario_with_endpoint_answer(tmp_path, dem):
+    from purge_sim.app import import_setup as I
+    ws = Workspace()
+    out = ws.stage_import([_pr_kmz(tmp_path)])
+    choices = {"launch": {"pin": 1}, "stop": {"lat": 44.60, "lon": -104.9505}, "endpoint": {"end": "a"},
+               "skip_pins": [0]}
+    plan = ws.plan_import(out["token"], choices)
+    ws.new_from_setup(out["token"], choices, "PR", fetch_elevation=True, client="Bridger", pipeline="Powder")
+    sc = ws.scenario
+    inp = sc.inputs
+    assert inp.purge_start_mp == pytest.approx(plan["summary"]["launch_mp"], abs=0.02)
+    assert inp.purge_end_mp == pytest.approx(plan["summary"]["stop_mp"], abs=0.02)
+    assert inp.route_latlon[0][1] == pytest.approx(-105.616, abs=1e-3)          # MP 0 behind the launch
+    assert sc.meta.intake["answers"]["fluid_exit_mp"] == pytest.approx(inp.elevation_profile[-1][0], abs=0.02)
+    assert [lm["name"] for lm in inp.landmarks] == ["Launcher"]                 # Reynolds Station unticked
+    assert (sc.meta.client, sc.meta.pipeline) == ("Bridger", "Powder")
+    assert "import setup page" in sc.meta.notes and dem.points > 0
+    with pytest.raises(InputError, match="expired"):                           # used up
+        ws.plan_import(out["token"], {})
+    # Job setup sees the endpoint and applies it
+    v = ws.intake_view()
+    q = next(x for x in v["questions"] if x["id"] == "fluid_exit_mp")
+    assert q["status"] == "answered"
+
+
+def test_setup_http_stage_plan_create(tmp_path, dem):
+    settings.update(elevation_ask_first_value=True)
+    blob = open(_pr_kmz(tmp_path), "rb").read()
+    app = App()
+    code, body = app.handle("POST", "/api/import/stage", {"filename": ["Powder to Reynolds.kmz"]}, blob)
+    assert code == 200 and body["plan"]["summary"]["stop_name"] == "Reynolds Station"
+    tok = body["token"]
+    js = lambda d: json.dumps(d).encode()
+    code, body = app.handle("POST", "/api/import/plan", {}, js({"token": tok, "choices": {"lines": [1]}}))
+    assert code == 200 and len(body["order"]) == 1
+    code, body = app.handle("POST", "/api/import/create", {}, js({"token": tok, "name": "PR"}))
+    assert code == 409 and body["needs_elevation_confirm"]
+    code, body = app.handle("POST", "/api/import/create", {}, js({"token": tok, "name": "PR", "fetch_elevation": True}))
+    assert code == 200 and app.ws.scenario.meta.name == "PR"
+    with pytest.raises(InputError, match="KMZ or KML"):
+        app.handle("POST", "/api/import/stage", {"filename": ["x.csv"]}, b"mp,elev\n0,1\n")

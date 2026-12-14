@@ -114,6 +114,15 @@ def _from_profile(path: str, fetch_elevation: Optional[bool] = None,
     extra_paths: more KMZ / KML files read with `path` as one (more lines, Start / End pins)."""
     from ..data.profile_parser import parse_kml_files, parse_profile
     p = parse_kml_files([path, *extra_paths]) if extra_paths else parse_profile(path)
+    return _inputs_from_parsed(p, os.path.basename(path), fetch_elevation, spacing_ft, progress_cb)
+
+
+def _inputs_from_parsed(p, fname: str, fetch_elevation: Optional[bool] = None,
+                        spacing_ft: float = DEFAULT_SPACING_FT,
+                        progress_cb=None) -> Tuple[ScenarioInputs, List[str]]:
+    """ScenarioInputs from a parsed profile (ProfileData): elevations looked up or checked,
+    pins as map landmarks, launch / stop from p.launch_mp / p.stop_mp. fname: the main file."""
+    path = fname
     ext = os.path.splitext(path)[1].lower().lstrip(".")
     data_source = {"kmz": "KMZ", "kml": "KMZ", "xlsx": "Excel", "xls": "Excel", "xlsm": "Excel"}.get(ext, "TXT")
     has_route = p.lat is not None and p.lon is not None
@@ -211,4 +220,34 @@ def scenario_from_file(path: str, kind: str, name: str, fetch_elevation: Optiona
                         # Everything the file can't tell us is still a default; the job intake
                         # (intake.py) asks for it instead of treating those defaults as answers.
                         intake={"fresh_import": True, "format": kind})
+    return Scenario(meta=meta, inputs=inputs), notes
+
+
+def scenario_from_setup(staged, choices: dict, name: str, fetch_elevation: Optional[bool] = None,
+                        spacing_ft: float = DEFAULT_SPACING_FT, progress_cb=None,
+                        client: str = "", pipeline: str = "") -> Tuple[Scenario, List[str]]:
+    """A scenario from the import setup page (import_setup.py): the KMZ / KML files it staged,
+    with the lines, launch, stop and hydraulic endpoint picked there. The endpoint goes into
+    the job setup answers, so Job setup shows it and applies it with the rest."""
+    from . import import_setup
+    p, plan = import_setup.route_profile(staged, choices)
+    files = list(staged.files)
+    # the biggest file (the route) names the data; pins-only files ride along
+    main = max(files, key=lambda f: sum(1 for l in staged.lines if l["file"] == f))
+    inputs, notes = _inputs_from_parsed(p, main, fetch_elevation, spacing_ft, progress_cb)
+    inputs.data_file = main
+    meta_notes = [f"Imported from {', '.join(files)} as a KMZ route (import setup page)."]
+    if inputs.elevation_source.get("provider") != "file":
+        meta_notes.append(describe_source(inputs.elevation_source))
+    meta_notes += notes
+    intake = {"fresh_import": True, "format": "profile"}
+    ep = plan["summary"].get("endpoint_mp")
+    if ep is not None:
+        # on the final profile's mileposts (the elevation lookup can shift them by rounding)
+        prof = inputs.elevation_profile
+        scale = (prof[-1][0] - prof[0][0]) / p.total_length_mi if p.total_length_mi > 0 else 1.0
+        x = min(prof[0][0] + ep * scale, prof[-1][0])
+        intake["answers"] = {"fluid_exit_mp": round(x, 3)}
+    meta = ScenarioMeta(name=name or os.path.splitext(main)[0], client=client or "", pipeline=pipeline or "",
+                        source_files=files, notes="\n".join(meta_notes), intake=intake)
     return Scenario(meta=meta, inputs=inputs), notes

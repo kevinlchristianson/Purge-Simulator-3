@@ -184,6 +184,29 @@ table.ptable tr.over td.speed { background: color-mix(in srgb, var(--warn) 38%, 
 
 dialog { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); max-width: 520px; width: calc(100vw - 32px); }
 dialog::backdrop { background: rgba(0,0,0,.35); }
+/* import setup page: a full-size dialog, map left, choices right */
+dialog#dlgSetup { max-width: none; width: calc(100vw - 24px); height: calc(100vh - 24px); padding: 0; }
+dialog#dlgSetup[open] { display: flex; flex-direction: column; }
+#isHead { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+#isHead h3 { margin: 0; font-size: 16px; }
+#isBody { flex: 1; display: flex; min-height: 0; }
+#isMapWrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+#isMap { flex: 1; min-height: 300px; }
+#isMap.picking { cursor: crosshair; }
+#isMapBar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+#isSide { width: 400px; max-width: 45vw; overflow-y: auto; padding: 4px 14px 14px; border-left: 1px solid var(--border); }
+#isSide h2 { margin-top: 14px; }
+#isSide .pick { display: grid; grid-template-columns: 92px 1fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+#isSide .pick select { width: 100%; }
+#isSide table { width: 100%; border-collapse: collapse; font-size: 12px; }
+#isSide td { padding: 3px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
+#isSide td.num { text-align: right; white-space: nowrap; }
+#isSide .sw { display: inline-block; width: 14px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+#isSum { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 10px; }
+#isSum .big { font-size: 15px; font-weight: 600; }
+#isFoot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--border); }
+.is-mk { border-radius: 50%; color: #fff; font: 700 11px/20px system-ui, sans-serif; width: 22px; height: 22px; text-align: center; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.is-pop button { margin: 2px 2px 0 0; font-size: 12px; padding: 2px 7px; }
 dialog .row { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .brand-colors input[type=color] { width: 36px; height: 26px; padding: 1px; vertical-align: middle; margin-left: 6px; }
@@ -333,8 +356,21 @@ input[type=range] { width: 100%; }
     <select id="impKind"><option value="auto">Detect automatically</option><option value="ili">Rosen ILI Excel (elevation, MOP, stations)</option><option value="pxp">Point-by-point (PxP) pressure sheet (elevation, MOP, stations)</option><option value="profile">Elevation profile (KMZ, KML, TXT/CSV, Excel)</option></select></div>
   <div class="row"><label for="impFile">File</label><input id="impFile" type="file" multiple></div>
   <div class="row"><label for="impName">Scenario name</label><input id="impName"></div>
-  <p class="small muted">A KMZ without elevations is looked up in USGS 3DEP (US only, needs internet) at 250 ft spacing. For a KMZ you can pick several files at once: the pipeline's lines (in one file or several) plus pins named Start and End, which set the pig launch and pig stop and the route's direction. Pipe size, product, MOP and drive limits come next, on the Job setup tab (or describe the job to the assistant). A saved scenario (.json) opens as it is; Save adds it to your library.</p>
+  <p class="small muted">KMZ / KML files open the import setup page first: a map of every line and pin in them, where you check how the lines were joined and pick the pig launch, pig stop, hydraulic endpoint and direction. You can pick several at once (the pipeline's lines in one file or several, plus pin files). A KMZ without elevations is looked up in USGS 3DEP (US only, needs internet) at 250 ft spacing. Pipe size, product, MOP and drive limits come next, on the Job setup tab (or describe the job to the assistant). A saved scenario (.json) opens as it is; Save adds it to your library.</p>
   <div class="actions"><button id="impCancel">Cancel</button><button class="primary" id="impOk">Import</button></div>
+</dialog>
+
+<dialog id="dlgSetup">
+  <div id="isHead"><h3>Import setup</h3><span class="small muted" id="isFiles"></span><span style="flex:1"></span>
+    <span class="small muted">Check what was imported, then pick the purge's launch, stop and direction.</span></div>
+  <div id="isBody">
+    <div id="isMapWrap"><div id="isMap"></div>
+      <div id="isMapBar" class="small"><label for="isBase">Basemap</label><select id="isBase"></select>
+        <button class="small" id="isFit">Fit all</button><span class="muted" id="isPickMsg"></span></div></div>
+    <div id="isSide"></div>
+  </div>
+  <div id="isFoot"><span class="small muted" id="isFootMsg" style="flex:1"></span>
+    <button id="isCancel">Cancel</button><button class="primary" id="isCreate">Create scenario</button></div>
 </dialog>
 
 <div class="toast" id="toast"></div>
@@ -1745,8 +1781,245 @@ $("#impCancel").onclick = () => $("#dlgImport").close();
 // several files (a KMZ plus Start / End pins): the biggest is the main one and names the scenario
 const impFiles = () => [...$("#impFile").files].sort((a, b) => b.size - a.size);
 $("#impFile").onchange = () => { const f = impFiles()[0]; if (f && !$("#impName").value) $("#impName").value = f.name.replace(/\.[^.]+$/, ""); };
+// ---------------------------------------------------------------- import setup page
+// KMZ / KML files are read by the server first (/api/import/stage); this page shows every line,
+// join and pin on a map, takes the launch / stop / endpoint / lines, and asks the server for the
+// resulting route after each change (/api/import/plan). Create builds the scenario from it.
+const IS = {token: null, plan: null, choices: {}, picking: null, map: null, base: null, layers: null, name: "", fitted: false};
+const IS_COLORS = ["#d4580b", "#1f6feb", "#8250df", "#bf3989", "#0e7c86", "#9a6700", "#6e7781", "#1a7f37"];
+const IS_ROLE = {launch: ["#1a7f37", "L", "Pig launch"], stop: ["#cf222e", "S", "Pig stop"], endpoint: ["#8250df", "E", "Hydraulic endpoint"]};
+
+async function openImportSetup(files, name) {
+  const q = new URLSearchParams({filename: files[0].name});
+  if (files.length > 1) { q.set("filenames", files.map(x => x.name).join("|")); q.set("sizes", files.map(x => x.size).join(",")); }
+  const raw = files.length > 1 ? await new Blob(files).arrayBuffer() : await files[0].arrayBuffer();
+  const r = await api("/api/import/stage?" + q, {method: "POST", raw});
+  Object.assign(IS, {token: r.token, plan: r.plan, choices: {...r.plan.choices}, picking: null, name, fitted: false});
+  $("#dlgSetup").showModal();
+  if (!IS.map) {
+    IS.map = L.map("isMap", {preferCanvas: false, zoomSnap: 0.25});
+    L.control.scale({imperial: true, metric: false}).addTo(IS.map);
+    IS.layers = L.layerGroup().addTo(IS.map);
+    $("#isBase").innerHTML = Object.entries(BASEMAPS).map(([k, b]) => `<option value="${k}">${esc(b.label)}</option>`).join("");
+    $("#isBase").value = pref("base", "topo");
+    $("#isBase").onchange = () => { setPref("base", $("#isBase").value); isBasemap(); };
+    $("#isFit").onclick = () => isFit();
+    IS.map.on("click", e => {
+      if (!IS.picking) return;
+      const role = IS.picking; IS.picking = null;
+      IS.choices[role] = {lat: e.latlng.lat, lon: e.latlng.lng};
+      isReplan();
+    });
+    $("#isMap").addEventListener("click", e => {   // buttons in pin popups
+      const b = e.target.closest("button[data-role]"); if (!b) return;
+      IS.choices[b.dataset.role] = JSON.parse(b.dataset.ref); IS.map.closePopup(); isReplan();
+    });
+    isBasemap();
+  }
+  $("#isFiles").textContent = r.plan.files.join(", ");
+  setTimeout(() => { IS.map.invalidateSize(); isDraw(); isSide(); }, 30);
+}
+
+function isBasemap() {
+  if (IS.base) { IS.map.removeLayer(IS.base); IS.base = null; }
+  const b = BASEMAPS[$("#isBase").value];
+  if (b && b.url) IS.base = L.tileLayer(b.url, {maxNativeZoom: b.max, maxZoom: 19, attribution: b.attr}).addTo(IS.map);
+}
+function isFit() {
+  const pts = [];
+  IS.plan.lines.forEach(l => l.latlon.forEach(p => pts.push(p)));
+  IS.plan.pins.filter(p => p.on_route).forEach(p => pts.push([p.lat, p.lon]));
+  if (pts.length) IS.map.fitBounds(pts, {padding: [30, 30]});
+}
+
+async function isReplan() {
+  $("#isPickMsg").textContent = "";
+  $("#isMap").classList.remove("picking");
+  try { IS.plan = await api("/api/import/plan", {body: {token: IS.token, choices: IS.choices}}); }
+  catch (e) { toast(e.message); return; }
+  IS.choices = {...IS.choices, ...IS.plan.choices};
+  isDraw(); isSide();
+}
+
+function isIcon(role) {
+  const [c, t] = IS_ROLE[role];
+  return L.divIcon({className: "", html: `<div class="is-mk" style="background:${c}">${t}</div>`, iconSize: [22, 22], iconAnchor: [11, 11]});
+}
+function isRefAttr(ref) { return esc(JSON.stringify(ref)); }
+
+function isDraw() {
+  const P = IS.plan, sm = P.summary || {};
+  IS.layers.clearLayers();
+  // every line in the files, in its own color; lines not in the route dashed
+  P.lines.forEach(l => {
+    const c = IS_COLORS[l.i % IS_COLORS.length];
+    L.polyline(l.latlon, {color: l.in_route ? c : "#888", weight: l.in_route ? 4 : 3, opacity: l.in_route ? .9 : .7,
+      dashArray: l.in_route ? null : "6 6"})
+      .bindTooltip(`${esc(l.name)} · ${l.length_mi.toFixed(2)} mi · ${esc(l.file)}${l.in_route ? "" : l.included ? " · not joined (doesn't meet the route's ends)" : " · left out"}`, {sticky: true})
+      .addTo(IS.layers);
+  });
+  // the purge (launch -> stop) drawn over it, with arrows for the direction
+  const R = P.route;
+  if (sm.launch_mp != null) {
+    const seg = R.latlon.filter((p, i) => R.mp[i] >= sm.launch_mp && R.mp[i] <= sm.stop_mp);
+    const line = [sm.launch_pt, ...seg, sm.stop_pt];
+    L.polyline(line, {color: "#1a7f37", weight: 11, opacity: .28, interactive: false}).addTo(IS.layers);
+    if (sm.endpoint_pt) {
+      const tail = R.latlon.filter((p, i) => R.mp[i] > sm.stop_mp && R.mp[i] <= sm.endpoint_mp);
+      L.polyline([sm.stop_pt, ...tail, sm.endpoint_pt], {color: "#8250df", weight: 11, opacity: .22, interactive: false}).addTo(IS.layers);
+    }
+    // direction arrows: heading over a stretch either side, so wiggles in the line don't turn them
+    const at = x => { let j = R.mp.findIndex(m => m >= x); if (j < 1) j = 1; if (j >= R.mp.length) j = R.mp.length - 1;
+      const a = R.latlon[j - 1], b = R.latlon[j], t = Math.min(1, Math.max(0, (x - R.mp[j - 1]) / ((R.mp[j] - R.mp[j - 1]) || 1)));
+      return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]; };
+    const len = sm.stop_mp - sm.launch_mp, n = 6, w = Math.max(0.3, len * 0.04);
+    for (let k = 1; k < n; k++) {
+      const x = sm.launch_mp + len * k / n, a = at(x - w), b = at(x + w);
+      const ang = Math.atan2((b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), b[0] - a[0]) * 180 / Math.PI;
+      L.marker(at(x), {interactive: false, icon: L.divIcon({className: "", iconSize: [20, 20], iconAnchor: [10, 10],
+        html: `<svg width="20" height="20" viewBox="0 0 20 20" style="transform:rotate(${ang}deg)"><path d="M10 2 L17 17 L10 13 L3 17 Z" fill="#1a7f37" stroke="#fff" stroke-width="1.5"/></svg>`})}).addTo(IS.layers);
+    }
+  }
+  // where lines were joined (red when the gap is over 100 ft)
+  P.joins.forEach(j => L.circleMarker([j.lat, j.lon], {radius: 5, color: j.gap_ft > 100 ? "#cf222e" : "#222", weight: 2, fillColor: "#fff", fillOpacity: 1})
+    .bindTooltip(`Lines joined here${j.gap_ft >= 1 ? `, ${Math.round(j.gap_ft).toLocaleString()} ft gap bridged` : ""}`).addTo(IS.layers));
+  // route ends
+  for (const [k, e] of Object.entries(P.ends)) {
+    L.circleMarker([e.lat, e.lon], {radius: 6, color: "#222", weight: 2, fillColor: "#ffd33d", fillOpacity: 1})
+      .bindPopup(isPopup(e.label, {end: k})).bindTooltip(e.label).addTo(IS.layers);
+  }
+  // named pins
+  P.pins.forEach(p => {
+    const m = L.circleMarker([p.lat, p.lon], {radius: 6, color: "#fff", weight: 2, fillColor: !p.on_route ? "#888" : p.skip ? "#bbb" : "#0e7c86", fillOpacity: 1});
+    m.bindTooltip(esc(p.name) + (p.on_route ? (p.mp != null ? ` · MP ${p.mp.toFixed(2)}` : "") : ` · ${(p.offset_ft / 5280).toFixed(1)} mi off the route`),
+      {permanent: P.pins.length <= 25, direction: "right", offset: [8, 0]});
+    if (p.on_route) m.bindPopup(isPopup(p.name + (p.mp != null ? ` (MP ${p.mp.toFixed(2)})` : ""), {pin: p.i}));
+    m.addTo(IS.layers);
+  });
+  // launch / stop / endpoint
+  if (sm.launch_pt) L.marker(sm.launch_pt, {icon: isIcon("launch"), zIndexOffset: 1000}).bindTooltip("Pig launch: " + esc(sm.launch_name)).addTo(IS.layers);
+  if (sm.stop_pt) L.marker(sm.stop_pt, {icon: isIcon("stop"), zIndexOffset: 1000}).bindTooltip("Pig stop: " + esc(sm.stop_name)).addTo(IS.layers);
+  if (sm.endpoint_pt) L.marker(sm.endpoint_pt, {icon: isIcon("endpoint"), zIndexOffset: 1000}).bindTooltip("Hydraulic endpoint: " + esc(sm.endpoint_name)).addTo(IS.layers);
+  if (!IS.fitted) { isFit(); IS.fitted = true; }
+}
+function isPopup(title, ref) {
+  return `<div class="is-pop"><b>${esc(title)}</b><br>` + Object.entries(IS_ROLE).map(([role, [, , label]]) =>
+    `<button data-role="${role}" data-ref="${isRefAttr(ref)}">${label}</button>`).join("") + `</div>`;
+}
+
+// choice <select> value <-> ref
+function isRefKey(ref) { return !ref ? "none" : ref.pin != null ? "pin:" + ref.pin : ref.end ? "end:" + ref.end : "pt"; }
+function isOptions(role) {
+  const P = IS.plan, cur = isRefKey(IS.choices[role]);
+  let o = role === "endpoint" ? `<option value="none">Same as the pig stop (liquid exits there)</option>` : "";
+  o += Object.entries(P.ends).map(([k, e]) => `<option value="end:${k}">${esc(e.label)}</option>`).join("");
+  const pins = P.pins.filter(p => p.on_route);
+  if (pins.length) o += `<optgroup label="Pins">` + pins.map(p => `<option value="pin:${p.i}">${esc(p.name)}</option>`).join("") + `</optgroup>`;
+  if (cur === "pt") o += `<option value="pt">Point picked on the map</option>`;
+  return o;
+}
+function isPickRow(role, label) {
+  return `<div class="pick"><label for="isSel-${role}"><span class="is-mk" style="display:inline-block;width:18px;height:18px;line-height:15px;font-size:10px;background:${IS_ROLE[role][0]}">${IS_ROLE[role][1]}</span> ${label}</label>
+    <select id="isSel-${role}" data-role="${role}">${isOptions(role)}</select>
+    <button class="small" data-pick="${role}" title="Click a point on the line in the map">Pick on map</button></div>`;
+}
+
+function isSide() {
+  const P = IS.plan, sm = P.summary || {};
+  const errs = P.errors.map(e => `<div class="flag bad small">${esc(e)}</div>`).join("");
+  const sum = sm.launch_mp == null ? `<div id="isSum">Pick a pig launch and pig stop.</div>` : `<div id="isSum">
+    <div class="big">${esc(sm.launch_name)} → ${esc(sm.stop_name)}</div>
+    <div>${sm.purge_mi.toFixed(2)} mi purge${sm.direction ? ", " + esc(sm.direction) : ""}</div>
+    <div class="small muted">Route ${sm.route_mi.toFixed(2)} mi. Pig launch MP ${sm.launch_mp.toFixed(2)}, pig stop MP ${sm.stop_mp.toFixed(2)}${sm.endpoint_mp != null ? `, hydraulic endpoint MP ${sm.endpoint_mp.toFixed(2)} (${esc(sm.endpoint_name)})` : ""}.
+      ${sm.behind_launch_mi > 0.05 ? `${sm.behind_launch_mi.toFixed(2)} mi of line behind the launch is kept (not purged). ` : ""}
+      ${sm.past_stop_mi > 0.05 ? `${sm.past_stop_mi.toFixed(2)} mi of line past the stop${sm.endpoint_mp == null ? "; if the liquid goes on down it, set the hydraulic endpoint" : ""}.` : ""}
+      ${sm.reversed ? "Mileposts run the other way from how the file draws the line." : ""}</div>
+    <div style="margin-top:6px"><button class="small" id="isSwap">Reverse purge direction</button></div></div>`;
+  const lines = `<table>${P.lines.map(l => `<tr><td><input type="checkbox" data-line="${l.i}" ${l.included ? "checked" : ""}></td>
+      <td><span class="sw" style="background:${IS_COLORS[l.i % IS_COLORS.length]}"></span>${esc(l.name)}<div class="muted">${esc(l.file)}${l.included && !l.in_route ? " · <b>not joined</b>: doesn't meet either end of the route" : ""}</div></td>
+      <td class="num">${l.length_mi.toFixed(2)} mi</td></tr>`).join("")}</table>`;
+  const pins = P.pins.length ? `<table>${P.pins.map(p => `<tr><td><input type="checkbox" data-pin="${p.i}" ${p.on_route && !p.skip ? "checked" : ""} ${p.on_route ? "" : "disabled"} title="Put this pin on the scenario's map"></td>
+      <td><a href="#" data-zoom="${p.lat},${p.lon}">${esc(p.name)}</a><div class="muted">${esc(p.file)}${p.on_route ? (p.offset_ft > 50 ? ` · ${p.offset_ft.toLocaleString()} ft off the line` : "") : ` · ${(p.offset_ft / 5280).toFixed(1)} mi off the route, left out`}</div></td>
+      <td class="num">${p.mp != null ? "MP " + p.mp.toFixed(2) : ""}</td></tr>`).join("")}</table>
+      <div class="small muted">Ticked pins go on the scenario's map (map only; enter real pump stations and check valves on the Inputs tab). Click a pin on the map to use it as the launch, stop or endpoint.</div>`
+    : `<div class="small muted">No named pins in the files.</div>`;
+  const elev = P.has_elevation
+    ? `<label class="small"><input type="checkbox" id="isElev" checked> Check the file's altitudes against USGS 3DEP (fixes altitudes stored in feet)</label>`
+    : `<label class="small"><input type="checkbox" id="isElev" checked> Look up elevations in USGS 3DEP (the file has none; sends the route's coordinates to USGS, US only)</label>`;
+  $("#isSide").innerHTML = `${sum}${errs}
+    <h2>Purge</h2>${isPickRow("launch", "Pig launch")}${isPickRow("stop", "Pig stop")}${isPickRow("endpoint", "Hydraulic endpoint")}
+    <h2>Lines in the files (${P.lines.length})</h2>${lines}
+    <h2>Pins (${P.pins.length})</h2>${pins}
+    <h2>What the import did</h2>${P.notes.map(n => `<div class="small" style="margin-bottom:4px">${esc(n)}</div>`).join("") || `<div class="small muted">Nothing to report.</div>`}
+    <h2>Scenario</h2>
+    <div class="row"><label for="isName" class="small">Name</label><input id="isName" style="width:100%"></div>
+    <div style="display:flex;gap:8px"><div style="flex:1"><label for="isClient" class="small">Client</label><input id="isClient" style="width:100%"></div>
+      <div style="flex:1"><label for="isPipe" class="small">Pipeline</label><input id="isPipe" style="width:100%"></div></div>
+    <div style="margin-top:8px">${elev}</div>`;
+  $("#isName").value = IS.name; $("#isClient").value = IS.client || ""; $("#isPipe").value = IS.pipeline || "";
+  $("#isName").oninput = () => IS.name = $("#isName").value;
+  $("#isClient").oninput = () => IS.client = $("#isClient").value;
+  $("#isPipe").oninput = () => IS.pipeline = $("#isPipe").value;
+  for (const role of Object.keys(IS_ROLE)) {
+    const sel = $("#isSel-" + role); sel.value = isRefKey(IS.choices[role]);
+    sel.onchange = () => {
+      const v = sel.value;
+      if (v === "pt") return;
+      IS.choices[role] = v === "none" ? null : v.startsWith("pin:") ? {pin: +v.slice(4)} : {end: v.slice(4)};
+      isReplan();
+    };
+  }
+  document.querySelectorAll("#isSide [data-pick]").forEach(b => b.onclick = () => {
+    IS.picking = b.dataset.pick; $("#isMap").classList.add("picking");
+    $("#isPickMsg").textContent = `Click the line on the map to set the ${IS_ROLE[IS.picking][2].toLowerCase()}. Esc cancels.`;
+  });
+  document.querySelectorAll("#isSide [data-line]").forEach(c => c.onchange = () => {
+    IS.choices.lines = [...document.querySelectorAll("#isSide [data-line]")].filter(x => x.checked).map(x => +x.dataset.line);
+    isReplan();
+  });
+  document.querySelectorAll("#isSide [data-pin]").forEach(c => c.onchange = () => {
+    IS.choices.skip_pins = [...document.querySelectorAll("#isSide [data-pin]")].filter(x => !x.checked && !x.disabled).map(x => +x.dataset.pin);
+    isReplan();
+  });
+  document.querySelectorAll("#isSide [data-zoom]").forEach(a => a.onclick = e => { e.preventDefault(); IS.map.setView(a.dataset.zoom.split(",").map(Number), 14); });
+  if ($("#isSwap")) $("#isSwap").onclick = () => {
+    const l = IS.choices.launch, s = IS.choices.stop;
+    IS.choices.launch = s; IS.choices.stop = l;
+    if (IS.choices.endpoint) IS.choices.endpoint = null;   // it was past the old stop
+    isReplan();
+  };
+  $("#isCreate").disabled = P.errors.length > 0 || sm.launch_mp == null;
+  $("#isFootMsg").textContent = P.errors.length ? "Fix the problems above to create the scenario." : "Pipe size, product, MOP and drive limits come next, on the Job setup tab.";
+}
+
+$("#dlgSetup").addEventListener("cancel", e => {   // Esc: stop picking first, else close
+  if (IS.picking) { e.preventDefault(); IS.picking = null; $("#isMap").classList.remove("picking"); $("#isPickMsg").textContent = ""; return; }
+  api("/api/import/cancel", {body: {token: IS.token}}).catch(() => {});
+});
+$("#isCancel").onclick = () => { api("/api/import/cancel", {body: {token: IS.token}}).catch(() => {}); $("#dlgSetup").close(); };
+$("#isCreate").onclick = async () => {
+  if (unsaved() && !confirm("The open scenario has unsaved changes. Create the new scenario anyway?")) return;
+  $("#isCreate").disabled = true; $("#isFootMsg").textContent = "Creating the scenario (the elevation lookup can take a minute)…";
+  try {
+    const r = await api("/api/import/create", {body: {token: IS.token, choices: IS.choices, name: IS.name, client: IS.client || "",
+      pipeline: IS.pipeline || "", fetch_elevation: $("#isElev").checked}});
+    $("#dlgSetup").close();
+    toast("Scenario created. Answer the job setup questions, then save." + (r.warnings && r.warnings.length ? " " + r.warnings[0] : ""));
+    S.setupReport = null;
+    document.querySelector('#tabs [data-tab="setup"]').click();
+    poll(true);
+  } catch (e) { toast(e.message); $("#isFootMsg").textContent = e.message; $("#isCreate").disabled = false; }
+};
+
 $("#impOk").onclick = async () => {
   const fs = impFiles(), f = fs[0]; if (!f) { toast("Pick a file"); return; }
+  if (["auto", "profile"].includes($("#impKind").value) && fs.every(x => /\.km[lz]$/i.test(x.name))) {
+    $("#impOk").disabled = true;
+    try { await openImportSetup(fs, $("#impName").value || f.name.replace(/\.[^.]+$/, "")); $("#dlgImport").close(); }
+    catch (e) { toast(e.message); }
+    $("#impOk").disabled = false;
+    return;
+  }
   const q = new URLSearchParams({kind: $("#impKind").value, filename: f.name, name: $("#impName").value || f.name});
   if (fs.length > 1) { q.set("filenames", fs.map(x => x.name).join("|")); q.set("sizes", fs.map(x => x.size).join(",")); }
   $("#impOk").disabled = true;
