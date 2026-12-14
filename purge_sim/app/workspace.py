@@ -781,6 +781,9 @@ class Workspace:
             raise
         finally:
             self._idle_job()
+        return self._open_imported(sc, warnings)
+
+    def _open_imported(self, sc: Scenario, warnings: list) -> dict:
         with self.lock:
             self.scenario, self.scenario_id, self.dirty = sc, None, True
             self.results, self.results_for, self.results_stale = None, None, False
@@ -789,6 +792,54 @@ class Workspace:
         fmt = (sc.meta.intake or {}).get("format", "")
         return {**inputs_summary(sc), "warnings": warnings, "format": fmt,
                 "format_label": FORMAT_LABELS.get(fmt, "")}
+
+    # ---- import setup page (import_setup.py): stage KMZ / KML files, plan, then create
+
+    def stage_import(self, file_paths, names=None) -> dict:
+        """Read KMZ / KML files for the import setup page. Nothing is opened yet."""
+        from . import import_setup
+        try:
+            token, st = import_setup.stage(file_paths, names)
+            return {"token": token, "plan": import_setup.plan(st)}
+        except import_setup.SetupError as e:
+            raise InputError(str(e)) from e
+
+    def plan_import(self, token: str, choices: Optional[dict] = None) -> dict:
+        from . import import_setup
+        try:
+            return import_setup.plan(import_setup.get(token), choices)
+        except (import_setup.SetupError, ValueError, TypeError) as e:
+            raise InputError(str(e)) from e
+
+    def cancel_import(self, token: str) -> dict:
+        from . import import_setup
+        import_setup.discard(token)
+        return {"ok": True}
+
+    def new_from_setup(self, token: str, choices: Optional[dict] = None, name: str = "",
+                       fetch_elevation: Optional[bool] = None, spacing_ft: float = DEFAULT_SPACING_FT,
+                       client: str = "", pipeline: str = "") -> dict:
+        """Open a new scenario built on the import setup page (lines, launch, stop, endpoint)."""
+        from . import import_setup
+        from .importers import ElevationConfirmNeeded, scenario_from_setup
+        try:
+            st = import_setup.get(token)
+        except import_setup.SetupError as e:
+            raise InputError(str(e)) from e
+        self._busy_job("Importing " + ", ".join(st.files))
+        try:
+            sc, warnings = scenario_from_setup(st, choices or {}, name, fetch_elevation, spacing_ft,
+                                               progress_cb=self._job_progress, client=client, pipeline=pipeline)
+        except ElevationError as e:
+            raise InputError(str(e)) from e
+        except ElevationConfirmNeeded:
+            raise
+        except ValueError as e:   # SetupError, or a file the profile builder refuses
+            raise InputError(str(e)) from e
+        finally:
+            self._idle_job()
+        import_setup.discard(token)
+        return self._open_imported(sc, warnings)
 
     def fetch_elevation(self, spacing_ft: float = DEFAULT_SPACING_FT, reverse: bool = False) -> dict:
         """Look the open scenario's route up in USGS 3DEP again and replace its elevation profile.

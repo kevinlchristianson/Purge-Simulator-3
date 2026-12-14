@@ -151,6 +151,12 @@ purge_sim/
     importers.py       — new scenario from ILI / KMZ / TXT / Excel via data/ parsers; several
                          KMZ/KML files can be imported together (extra_paths; the Import dialog
                          takes several files, sent in one body with ?sizes= / ?filenames=)
+    import_setup.py    — the Import setup page behind KMZ / KML imports: stage() reads every line
+                         and pin, plan(choices) answers each change (lines in the route, launch /
+                         stop / hydraulic endpoint as a pin, route end or clicked point) with the
+                         joined route, direction, mileposts and notes; importers.scenario_from_setup
+                         builds the scenario from the same plan (endpoint -> intake answer
+                         fluid_exit_mp). /api/import/stage|plan|create|cancel
     client_report.py   — client web page export: one self-contained .html per run (summary,
                          profile scrubber, charts, job basis, Purge Report table), layout in
                          static/report_template.html. Reports tab also zips every deliverable.

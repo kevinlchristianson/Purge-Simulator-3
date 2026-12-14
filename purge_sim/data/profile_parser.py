@@ -227,14 +227,26 @@ def join_lines(lines: List[dict], max_gap_ft: float = JOIN_GAP_FT) -> tuple:
     of the route (flipped as needed) while that gap is within max_gap_ft.
     Returns (pts, notes). A line that doesn't meet an end (a lateral off the middle, or a
     separate pipeline) is left out and named in the notes."""
+    d = join_lines_detail(lines, max_gap_ft)
+    return d['pts'], d['notes']
+
+
+def join_lines_detail(lines: List[dict], max_gap_ft: float = JOIN_GAP_FT) -> dict:
+    """join_lines() with its working shown, for the import setup page:
+    {pts, notes, order: [{line, flipped}] in route order, left: [line index],
+     joins: [{line, gap_ft, lat, lon}] (where each added line meets the route), lengths_mi}."""
+    out = {'pts': [], 'notes': [], 'order': [], 'left': [], 'joins': [], 'lengths_mi': []}
     if not lines:
-        return [], []
-    if len(lines) == 1:
-        return list(lines[0]['pts']), []
+        return out
     lens = [_line_length_mi(l['pts']) for l in lines]
+    out['lengths_mi'] = lens
+    if len(lines) == 1:
+        out.update(pts=list(lines[0]['pts']), order=[{'line': 0, 'flipped': False}])
+        return out
     seed = max(range(len(lines)), key=lambda i: lens[i])
     route = list(lines[seed]['pts'])
     used = [seed]
+    order = [{'line': seed, 'flipped': False}]
     left = [i for i in range(len(lines)) if i != seed]
     gaps = []
     while left:
@@ -250,19 +262,24 @@ def join_lines(lines: List[dict], max_gap_ft: float = JOIN_GAP_FT) -> tuple:
         if g > max_gap_ft:
             break
         pts = list(lines[i]['pts'])
+        meet = route[0] if at_start else route[-1]
         # attach so the line's touching tip sits next to the route end
         if at_start:
             seg = pts if flip else pts[::-1]          # ends at its touching tip
             if g < 1.0:
                 seg = seg[:-1]
             route = seg + route
+            # in route order this line runs toward the old start: drawn order unless flipped
+            order.insert(0, {'line': i, 'flipped': not flip})
         else:
             seg = pts[::-1] if flip else pts          # starts at its touching tip
             if g < 1.0:
                 seg = seg[1:]
             route = route + seg
+            order.append({'line': i, 'flipped': flip})
         used.append(i)
         left.remove(i)
+        out['joins'].append({'line': i, 'gap_ft': round(g, 1), 'lat': meet[0], 'lon': meet[1]})
         if g > JOIN_NOTE_GAP_FT:
             gaps.append(f"{g:,.0f} ft gap bridged where {_label(lines[i], i)} meets the route")
     notes = []
@@ -274,7 +291,8 @@ def join_lines(lines: List[dict], max_gap_ft: float = JOIN_GAP_FT) -> tuple:
     if left:
         notes.append("Left out, not touching either end of the route (a lateral or a separate line?): "
                      + ", ".join(f"{_label(lines[i], i)} {lens[i]:.2f} mi" for i in left) + ".")
-    return route, notes
+    out.update(pts=route, notes=notes, order=order, left=left)
+    return out
 
 
 def _place_pins(pins: List[dict], lats: np.ndarray, lons: np.ndarray, mps: np.ndarray) -> tuple:

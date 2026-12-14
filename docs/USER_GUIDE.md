@@ -140,6 +140,29 @@ these apart on its own:
 - **Elevation profile**: KMZ/KML, GPSVisualizer TXT, plain milepost/elevation text, or a
   client Excel profile.
 
+**KMZ / KML files open the Import setup page** before anything is created. It shows on a map
+everything in the files: each line in its own color (dashed if it isn't part of the route),
+a dot where two lines were joined (red if a gap over 100 ft was bridged), the two route ends,
+and every named pin with its milepost. On it you:
+
+- **Pick the pig launch, pig stop and hydraulic endpoint.** Each can be a pin, a route end,
+  or a point you click on the line (**Pick on map**). Clicking a pin on the map offers the
+  same three choices. Pins named Start / Launch(er) and End / Stop / Receiver are picked for
+  you; with only a launch pin, the stop is the far end of the route (or the pin there).
+- **Check the direction.** The box at the top says which way the purge runs (for example
+  "Launcher → Reynolds Station, 38.89 mi, northwest to southeast"), and green arrows show it
+  on the line. **Reverse purge direction** swaps the launch and stop. Mileposts always start
+  at the end of the route behind the launch, whichever way the file draws the line.
+- **Pick the lines.** Untick a line to leave it out of the route (a lateral, or a second
+  pipeline in the same file). A ticked line that doesn't meet either end of the route is
+  marked "not joined".
+- **Pick the pins** that go on the scenario's map, and set the scenario's name, client and
+  pipeline, and whether to look up (or check) elevations in USGS 3DEP.
+
+**Create scenario** builds it exactly as shown and opens Job setup. A hydraulic endpoint
+picked here shows up there as the Hydraulic Endpoint answer. Other files (ILI, PxP, TXT,
+Excel) import directly, as before.
+
 Alternatively, attach the file in the assistant panel with the 📎 button and describe the
 job in the same message (see section 5). The import itself is still free; only the message
 costs.
