@@ -595,6 +595,23 @@ def test_multigeometry_pieces_chain_and_start_end_files_orient(tmp_path):
     assert any("reversed" in n for n in p.notes) and any("past End" in n for n in p.notes)
 
 
+# Powder to Reynolds in miniature: a "Launcher" pin partway along and "Reynolds Station" at the
+# end the file starts from, no pin named End. The purge runs Launcher -> Reynolds Station.
+POWDER = [(44.517, -104.959), (44.658, -104.949), (44.80, -105.20), (44.937, -105.616)]
+
+
+def test_station_pin_at_route_end_is_the_pig_stop_when_no_end_pin(tmp_path):
+    p = parse_profile(write_multi_kmz(tmp_path / "pr.kmz", [("Line", POWDER)],
+                                      [("Reynolds Station", 44.517, -104.959), ("Launcher", 44.86, -105.372)]))
+    assert p.lon[0] == pytest.approx(-105.616) and p.lon[-1] == pytest.approx(-104.959)   # reversed
+    assert 0 < p.launch_mp < p.stop_mp == pytest.approx(p.total_length_mi, abs=0.01)
+    assert any("taken as the pig stop" in n for n in p.notes)
+    # a pin in the middle of the route is not taken as an end
+    p = parse_profile(write_multi_kmz(tmp_path / "mid.kmz", [("Line", POWDER)],
+                                      [("Tank", 44.658, -104.949), ("Launcher", 44.86, -105.372)]))
+    assert p.stop_mp is None and p.lon[0] == pytest.approx(-104.959)
+
+
 def test_import_with_start_end_files_sets_launch_and_stop(tmp_path, dem):
     line = write_multigeom_kmz(tmp_path / "we6.kmz", WE6)
     start = write_multi_kmz(tmp_path / "Start.kmz", [], [("Start", 32.415, -102.373)])
