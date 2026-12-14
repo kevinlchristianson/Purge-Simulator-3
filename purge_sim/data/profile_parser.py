@@ -343,6 +343,31 @@ def _end_pin(placed: List[dict], pattern) -> Optional[dict]:
     return hits[0] if hits else None
 
 
+# A named pin this close to an end of the route counts as that end of the purge when the file
+# names only one of Start / End (e.g. "Launcher" + "Reynolds Station" at the far end).
+ROUTE_END_PIN_MI = 0.25
+
+
+def _purge_end_pins(placed: List[dict], total_mi: float) -> tuple:
+    """(start, end, note): the pins that mark the purge ends. Pins named Start / End win. With
+    only one of them, another named pin at an end of the route (a station, a tank) is taken as
+    the other end, the farthest such pin from the named one."""
+    start, end = _end_pin(placed, _START_RE), _end_pin(placed, _END_RE)
+    if (start is None) == (end is None):
+        return start, end, None
+    named = start or end
+    at_ends = [p for p in placed if p is not named
+               and (p['mp'] <= ROUTE_END_PIN_MI or total_mi - p['mp'] <= ROUTE_END_PIN_MI)]
+    if not at_ends:
+        return start, end, None
+    other = max(at_ends, key=lambda p: abs(p['mp'] - named['mp']))
+    if start is not None:
+        return start, other, (f"No pin is named End, so {other['name']} (at the end of the route) "
+                              "was taken as the pig stop.")
+    return other, end, (f"No pin is named Start, so {other['name']} (at the end of the route) "
+                        "was taken as the pig launch.")
+
+
 def _route_from_lines_pins(lines: List[dict], pins: List[dict]) -> tuple:
     """Join the lines; if pins named Start and End are both on the route, run it from the
     Start end toward End (reversed if drawn the other way). Returns (pts, notes)."""
@@ -354,7 +379,7 @@ def _route_from_lines_pins(lines: List[dict], pins: List[dict]) -> tuple:
     mps = np.concatenate([[0.0], np.cumsum([haversine_miles(a[0], a[1], b[0], b[1])
                                             for a, b in zip(pts, pts[1:])])])
     placed, _ = _place_pins(pins, lats, lons, mps)
-    start, end = _end_pin(placed, _START_RE), _end_pin(placed, _END_RE)
+    start, end, _ = _purge_end_pins(placed, float(mps[-1]))
     if start and end and start['mp'] > end['mp']:
         pts = pts[::-1]
         notes.append(f"The route was reversed so it runs from {start['name']} toward {end['name']} "
@@ -378,7 +403,9 @@ def _profile_from_lines_pins(lines: List[dict], pins: List[dict], source: str, w
                                   'length_mi': part.total_length_mi})
     profile.pins, more = _place_pins(pins, profile.lat, profile.lon, profile.mileposts)
     profile.notes += more
-    start, end = _end_pin(profile.pins, _START_RE), _end_pin(profile.pins, _END_RE)
+    start, end, guess = _purge_end_pins(profile.pins, profile.total_length_mi)
+    if guess:
+        profile.notes.append(guess)
     if start:
         profile.launch_mp = start['mp']
     if end:

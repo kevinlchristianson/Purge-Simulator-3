@@ -285,6 +285,21 @@ def test_import_2d_kmz_looks_up_elevation(tmp_path, dem):
     assert ws.job["state"] == "idle"
 
 
+def test_import_of_a_saved_scenario_json_opens_it(tmp_path, dem):
+    ws = Workspace()
+    ws.new_from_import(write_kmz(tmp_path / "line.kmz", ROUTE), "profile", "Line")
+    ws.update_meta(name="Sent by email")
+    from purge_sim.data.scenario import save_scenario
+    save_scenario(ws.scenario, str(tmp_path / "sent.json"))
+    ws = Workspace()
+    out = ws.new_from_import(str(tmp_path / "sent.json"), "auto", "whatever the box said")
+    assert out["format"] == "scenario" and "Sent by email" in out["warnings"][0]
+    assert ws.scenario.meta.name == "Sent by email" and ws.scenario_id is None and ws.dirty
+    (tmp_path / "bad.json").write_text('{"a": 1}')
+    with pytest.raises(InputError):
+        ws.new_from_import(str(tmp_path / "bad.json"), "auto", "")
+
+
 def test_kmz_altitudes_in_meters_are_kept(tmp_path, dem):
     ws = Workspace()
     out = ws.new_from_import(write_kmz(tmp_path / "m.kmz", ROUTE, lambda la, lo: terrain(la, lo) / 3.28084),
@@ -593,6 +608,23 @@ def test_multigeometry_pieces_chain_and_start_end_files_orient(tmp_path):
     assert p.launch_mp == pytest.approx(0.0, abs=0.01)
     assert 4 < p.stop_mp < 5 and p.total_length_mi > 25
     assert any("reversed" in n for n in p.notes) and any("past End" in n for n in p.notes)
+
+
+# Powder to Reynolds in miniature: a "Launcher" pin partway along and "Reynolds Station" at the
+# end the file starts from, no pin named End. The purge runs Launcher -> Reynolds Station.
+POWDER = [(44.517, -104.959), (44.658, -104.949), (44.80, -105.20), (44.937, -105.616)]
+
+
+def test_station_pin_at_route_end_is_the_pig_stop_when_no_end_pin(tmp_path):
+    p = parse_profile(write_multi_kmz(tmp_path / "pr.kmz", [("Line", POWDER)],
+                                      [("Reynolds Station", 44.517, -104.959), ("Launcher", 44.86, -105.372)]))
+    assert p.lon[0] == pytest.approx(-105.616) and p.lon[-1] == pytest.approx(-104.959)   # reversed
+    assert 0 < p.launch_mp < p.stop_mp == pytest.approx(p.total_length_mi, abs=0.01)
+    assert any("taken as the pig stop" in n for n in p.notes)
+    # a pin in the middle of the route is not taken as an end
+    p = parse_profile(write_multi_kmz(tmp_path / "mid.kmz", [("Line", POWDER)],
+                                      [("Tank", 44.658, -104.949), ("Launcher", 44.86, -105.372)]))
+    assert p.stop_mp is None and p.lon[0] == pytest.approx(-104.959)
 
 
 def test_import_with_start_end_files_sets_launch_and_stop(tmp_path, dem):

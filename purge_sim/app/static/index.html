@@ -356,7 +356,7 @@ input[type=range] { width: 100%; }
     <select id="impKind"><option value="auto">Detect automatically</option><option value="ili">Rosen ILI Excel (elevation, MOP, stations)</option><option value="pxp">Point-by-point (PxP) pressure sheet (elevation, MOP, stations)</option><option value="profile">Elevation profile (KMZ, KML, TXT/CSV, Excel)</option></select></div>
   <div class="row"><label for="impFile">File</label><input id="impFile" type="file" multiple></div>
   <div class="row"><label for="impName">Scenario name</label><input id="impName"></div>
-  <p class="small muted">KMZ / KML files open the import setup page first: a map of every line and pin in them, where you check how the lines were joined and pick the pig launch, pig stop, hydraulic endpoint and direction. You can pick several at once (the pipeline's lines in one file or several, plus pin files). A KMZ without elevations is looked up in USGS 3DEP (US only, needs internet) at 250 ft spacing. Pipe size, product, MOP and drive limits come next, on the Job setup tab (or describe the job to the assistant).</p>
+  <p class="small muted">KMZ / KML files open the import setup page first: a map of every line and pin in them, where you check how the lines were joined and pick the pig launch, pig stop, hydraulic endpoint and direction. You can pick several at once (the pipeline's lines in one file or several, plus pin files). A KMZ without elevations is looked up in USGS 3DEP (US only, needs internet) at 250 ft spacing. Pipe size, product, MOP and drive limits come next, on the Job setup tab (or describe the job to the assistant). A saved scenario (.json) opens as it is; Save adds it to your library.</p>
   <div class="actions"><button id="impCancel">Cancel</button><button class="primary" id="impOk">Import</button></div>
 </dialog>
 
@@ -2027,8 +2027,15 @@ $("#impOk").onclick = async () => {
   const go = async () => {
     const r = await api("/api/scenario/import?" + q, {method: "POST", raw});
     $("#dlgImport").close();
-    toast(`Imported${r.format_label ? " as a " + r.format_label : ""}. Answer the job setup questions, then save.` + (r.warnings && r.warnings.length ? " " + r.warnings[0] : ""));
     S.setupReport = null;
+    if (r.format === "scenario") {   // a saved scenario .json: opened as it is, not a new job
+      S.metaDraft = null;
+      toast(r.warnings[0]);
+      document.querySelector('#tabs [data-tab="overview"]').click();
+      poll(true);
+      return;
+    }
+    toast(`Imported${r.format_label ? " as a " + r.format_label : ""}. Answer the job setup questions, then save.` + (r.warnings && r.warnings.length ? " " + r.warnings[0] : ""));
     document.querySelector('#tabs [data-tab="setup"]').click();
     poll(true);
   };
