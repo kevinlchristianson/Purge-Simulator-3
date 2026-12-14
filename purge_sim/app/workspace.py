@@ -767,6 +767,8 @@ class Workspace:
         USGS 3DEP here (progress shows as the job), unless settings say to ask first.
         extra_paths: more KMZ / KML files read with it as one route (Start / End pins...)."""
         from .importers import ElevationConfirmNeeded, scenario_from_file
+        if os.path.splitext(file_path)[1].lower() == ".json":
+            return self._open_scenario_file(file_path, extra_paths)
         self._busy_job("Importing " + os.path.basename(file_path))
         try:
             sc, warnings = scenario_from_file(file_path, kind, name, fetch_elevation, spacing_ft,
@@ -789,6 +791,28 @@ class Workspace:
         fmt = (sc.meta.intake or {}).get("format", "")
         return {**inputs_summary(sc), "warnings": warnings, "format": fmt,
                 "format_label": FORMAT_LABELS.get(fmt, "")}
+
+    def _open_scenario_file(self, file_path: str, extra_paths=()) -> dict:
+        """A saved scenario .json given to Import (e.g. one sent by email): open it as a new,
+        unsaved scenario under its own name; Save files it in the library."""
+        if extra_paths:
+            raise InputError("a saved scenario (.json) opens on its own; import it without other files")
+        if self.job["state"] == "running":
+            raise InputError("wait for the running simulation to finish before opening another scenario")
+        try:
+            sc = load_scenario(file_path)
+        except Exception as e:
+            raise InputError(f"{os.path.basename(file_path)} is not a Purge Simulator scenario file ({e})") from e
+        if not sc.inputs.elevation_profile:
+            raise InputError(f"{os.path.basename(file_path)} is not a Purge Simulator scenario file "
+                             "(it has no elevation profile)")
+        with self.lock:
+            self.scenario, self.scenario_id, self.dirty = sc, None, True
+            self.results, self.results_for, self.results_stale = None, None, False
+            self.revision += 1
+        return {**inputs_summary(sc), "format": "scenario", "format_label": "saved scenario",
+                "warnings": [f"Opened the saved scenario \"{sc.meta.name}\". It isn't in your library "
+                             "until you Save it."]}
 
     def fetch_elevation(self, spacing_ft: float = DEFAULT_SPACING_FT, reverse: bool = False) -> dict:
         """Look the open scenario's route up in USGS 3DEP again and replace its elevation profile.

@@ -285,6 +285,21 @@ def test_import_2d_kmz_looks_up_elevation(tmp_path, dem):
     assert ws.job["state"] == "idle"
 
 
+def test_import_of_a_saved_scenario_json_opens_it(tmp_path, dem):
+    ws = Workspace()
+    ws.new_from_import(write_kmz(tmp_path / "line.kmz", ROUTE), "profile", "Line")
+    ws.update_meta(name="Sent by email")
+    from purge_sim.data.scenario import save_scenario
+    save_scenario(ws.scenario, str(tmp_path / "sent.json"))
+    ws = Workspace()
+    out = ws.new_from_import(str(tmp_path / "sent.json"), "auto", "whatever the box said")
+    assert out["format"] == "scenario" and "Sent by email" in out["warnings"][0]
+    assert ws.scenario.meta.name == "Sent by email" and ws.scenario_id is None and ws.dirty
+    (tmp_path / "bad.json").write_text('{"a": 1}')
+    with pytest.raises(InputError):
+        ws.new_from_import(str(tmp_path / "bad.json"), "auto", "")
+
+
 def test_kmz_altitudes_in_meters_are_kept(tmp_path, dem):
     ws = Workspace()
     out = ws.new_from_import(write_kmz(tmp_path / "m.kmz", ROUTE, lambda la, lo: terrain(la, lo) / 3.28084),
