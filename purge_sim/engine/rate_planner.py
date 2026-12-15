@@ -266,6 +266,19 @@ def schedule_scf(sched: Schedule) -> float:
     return sum(h * r * 60.0 for h, r in sched)
 
 
+def clip_schedule(sched: Schedule, end_hr: float) -> Schedule:
+    """The part of a schedule pumped before end_hr (the run ends when the pig arrives, so
+    a schedule fitted to a longer run is only pumped this far)."""
+    out: Schedule = []
+    t = 0.0
+    for h, r in sched:
+        if t >= end_hr - 0.05:
+            break
+        out.append((round(min(h, end_hr - t), 1), r))
+        t += h
+    return [(h, r) for h, r in out if h > 0] or list(sched[:1])
+
+
 def schedule_text(sched: Schedule) -> str:
     """'5,700 SCFM for 9.2 h, then stop' / '6,000 SCFM for 4.0 h, then 5,000 SCFM for 5.2 h, then stop'."""
     if not sched:
@@ -333,6 +346,9 @@ def plan_steady_injection(cfg: SimConfig, reference: Optional[SimResults] = None
                           results=res if keep_results else None)
             plan.attempts.append(att)
             if att.passed:
+                # Say what was pumped: the run stops when the pig arrives, which can be
+                # before the schedule fitted to the strategy run runs out.
+                att.schedule = clip_schedule(att.schedule, summ["duration_hr"])
                 plan.best = att
                 if not keep_results:
                     att.results = None

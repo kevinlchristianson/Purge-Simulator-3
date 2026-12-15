@@ -42,13 +42,14 @@ purge_sim/
     simulator.py      — simulate(config) -> SimResults. Main timestep loop: pig position,
                          N2 segment inventories, check-valve cascade, booster transfers,
                          pump shutdown eval, BPCV state, per-joint MOP check, injection rate.
-                         Lean strategy runs SP as a RATE controller (smooth_injection, default
-                         on): the pump rate is the SCFM that moves the pig at target speed with
-                         gas at the aim pressure (the column then builds/draws down toward the
-                         aim on its own), scaled by the coast taper, max rate below min speed,
-                         and ramp-limited (full range over 2 h, 4x faster below min speed).
-                         At launch the pump is already at the rate for target speed at the start
-                         pressure (the crew brings it to rate before releasing the pig), and the
+                         Lean strategy runs SP as a HOLD controller (smooth_injection, default
+                         on), the way a nitrogen pumper is run: the rate that feeds the pig at
+                         target speed at a slow-moving drive setpoint, plus a gentle trim on the
+                         setpoint error (HOLD_*), ramp-limited to the job's own rate over 2 h
+                         (4x faster below min speed). It never chases the pig's speed step by step,
+                         and once off (the column coasts the pig home) it stays off unless really
+                         needed. At launch the pump is already at that rate at the drive the
+                         launch needs (the crew brings it to rate before releasing the pig), and the
                          launch is resolved with column-fraction steps so the pig doesn't lurch. False = the old per-step pressure fix.
                          Pack-and-coast is unchanged. A stalled pig is never pumped past the drive
                          cap, and a run with the pig stalled, no booster coming and the face not
