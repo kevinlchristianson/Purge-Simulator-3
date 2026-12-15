@@ -27,3 +27,30 @@ def test_page_content_is_in_the_html_without_the_script():
     assert body.count("<tr") >= len(data["purge"]["rows"]) + len(data["basis"])
     assert body.count('<svg class="still"') == 5                 # profile + the four charts
     assert "still copy of this report" in body and 'classList.add("js")' in html
+
+
+ROUTED = "bundled:Bridger_TimberCreek/timber_creek_packcoast_80cst.json"   # carries route_latlon
+
+
+def test_map_section_live_and_still():
+    ws = Workspace()
+    ws.load(ROUTED)
+    data = build_data(ws.run(), "Routed", inputs=ws.scenario.inputs)
+    m = data["map"]
+    assert m and len(m["lat"]) == len(m["lon"]) == len(m["mp"]) >= 2
+    assert {f["kind"] for f in m["features"]} >= {"purge_start", "purge_end"}
+    html = render_html(data)
+    body = html.split('<script type="application/json"')[0]
+    assert '<section id="map"' in body and 'id="map" hidden' not in body
+    assert body.count('class="still mapstill"') == 1               # the map with no script
+    assert "Leaflet 1.9.4" in html and "sourceMappingURL" not in html   # the live map, no CDN
+    assert "</script" not in html.split("<script>", 1)[1].split("</script>", 1)[0]
+
+
+def test_no_route_no_map():
+    ws = Workspace()
+    ws.load(SHORT)
+    data = build_data(ws.run(), "Unrouted", inputs=ws.scenario.inputs)
+    assert data["map"] is None
+    html = render_html(data)
+    assert 'id="map" hidden' in html and "Leaflet 1.9.4" not in html and "mapstill" not in html

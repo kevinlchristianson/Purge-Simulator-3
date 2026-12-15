@@ -159,8 +159,11 @@ purge_sim/
                          builds the scenario from the same plan (endpoint -> intake answer
                          fluid_exit_mp). /api/import/stage|plan|create|cancel
     client_report.py   — client web page export: one self-contained .html per run (summary,
-                         profile scrubber, charts, job basis, Purge Report table), layout in
-                         static/report_template.html. Reports tab also zips every deliverable.
+                         profile scrubber, map, charts, job basis, Purge Report table), layout in
+                         static/report_template.html. The Map section (only when the scenario has
+                         route_latlon) is the Map tab's view (gis.map_view) driven by the profile's
+                         frames, with vendored Leaflet written into the page (_leaflet(), no CDN);
+                         report_static.map_still() draws the no-script still SVG. Reports tab also zips every deliverable.
                          purge_table() is also the app's Table tab (/api/results/table), so the
                          two always show the same rows
     report_static.py   — the client page's text, tables and still SVG charts written straight into

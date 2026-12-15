@@ -301,6 +301,155 @@ def profile(d: dict) -> Dict[str, str]:
     return out
 
 
+# ---------------------------------------------------------------- still map (SVG)
+
+MAP_KINDS = {   # infrastructure drawn on the still map: kind -> (color, label, radius)
+    "pump": ("#d4580b", "Pump station", 6), "check_valve": ("#6e7781", "Check valve", 4),
+    "booster": ("#8250df", "Booster site", 5.5), "bpcv": ("#cf222e", "BPCV", 5.5),
+    "block_valve": ("#0e7c86", "Block valve", 4),
+}
+_MAP_W = 600
+_MAP_PTS = 800
+
+
+def _route_at(M: dict, x: float):
+    """(lat, lon) at milepost x along the route, or None when x is off it."""
+    mp = M["mp"]
+    if x is None or not mp or not (mp[0] - 0.01 <= x <= mp[-1] + 0.01):
+        return None
+    j = next((k for k, m in enumerate(mp) if m >= x), len(mp) - 1)
+    j = max(j, 1)
+    a = j - 1
+    t = (x - mp[a]) / ((mp[j] - mp[a]) or 1)
+    return M["lat"][a] + t * (M["lat"][j] - M["lat"][a]), M["lon"][a] + t * (M["lon"][j] - M["lon"][a])
+
+
+def _scale_bar_mi(span_mi: float) -> float:
+    """A round length near a quarter of the map's width."""
+    target = max(span_mi / 4, 0.05)
+    mag = 10 ** math.floor(math.log10(target))
+    return max(m * mag for m in (1, 2, 5) if m * mag <= target)
+
+
+def map_still(d: dict) -> str:
+    """The route as a still SVG (north up, no basemap: a mail preview loads nothing from the
+    internet), coloured purged / liquid at the moment the page opens on, with the launch, pig
+    stop, pig, hydraulic endpoint and stations on it. In a browser the live map replaces it."""
+    M = d.get("map")
+    if not M or len(M.get("lat") or []) < 2:
+        return ""
+    lat, lon, mp = M["lat"], M["lon"], M["mp"]
+    lat0 = math.radians((min(lat) + max(lat)) / 2)
+    kx = math.cos(lat0)
+    xs = [v * kx for v in lon]
+    x0, x1, y0, y1 = min(xs), max(xs), min(lat), max(lat)
+    dx, dy = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
+    pad = 26
+    # north-up, same scale both ways; height follows the route's shape within reason
+    s = (_MAP_W - 2 * pad) / dx
+    h = dy * s + 2 * pad
+    W = _MAP_W
+    if h > 520:       # a tall route: a narrower picture, so it isn't shrunk to fit a phone's width
+        s = (520 - 2 * pad) / dy
+        h = 520
+        W = max(360.0, dx * s + 2 * pad)
+    h = max(h, 220)
+    ox = (W - dx * s) / 2
+    oy = (h - dy * s) / 2
+    X = lambda lo: ox + (lo * kx - x0) * s                 # noqa: E731
+    Y = lambda la: h - oy - (la - y0) * s                  # noqa: E731
+    step = max(1, math.ceil(len(mp) / _MAP_PTS))
+    keep = [i for i in range(len(mp)) if i % step == 0 or i == len(mp) - 1]
+
+    def path(a: float, b: float) -> str:
+        """The route between mileposts a and b, with exact ends."""
+        pts = []
+        pa = _route_at(M, a)
+        if pa:
+            pts.append(pa)
+        pts += [(lat[i], lon[i]) for i in keep if a < mp[i] < b]
+        pb = _route_at(M, b)
+        if pb:
+            pts.append(pb)
+        return "M" + "L".join(f"{X(lo):.1f},{Y(la):.1f}" for la, lo in pts) if len(pts) > 1 else ""
+
+    frames = (d.get("profile") or {}).get("frames") or []
+    f = frames[frame_index(d)] if frames else None
+    a, b = M["start_mp"], M["end_mp"]
+    pig = min(max(f["pig"], a), b) if f and f.get("pig") is not None else None
+    g = [f'<path d="{path(mp[0], mp[-1])}" style="fill:none;stroke:#6e7781;stroke-width:2;stroke-dasharray:4 4;opacity:.8"/>']
+    thick = "fill:none;stroke-width:5;stroke-linecap:round;stroke-linejoin:round"
+    if pig is None:
+        g.append(f'<path d="{path(a, b)}" style="{thick};stroke:var(--liquid)"/>')
+    else:
+        if pig > a:
+            g.append(f'<path d="{path(a, pig)}" style="{thick};stroke:var(--gas)"/>')
+        if pig < b:
+            g.append(f'<path d="{path(pig, b)}" style="{thick};stroke:var(--liquid)"/>')
+    kinds = []
+    for ft in M.get("features") or []:
+        k = ft.get("kind")
+        if k not in MAP_KINDS or ft.get("lat") is None:
+            continue
+        col, lbl, r = MAP_KINDS[k]
+        if lbl not in kinds:
+            kinds.append(lbl)
+        g.append(f'<circle cx="{X(ft["lon"]):.1f}" cy="{Y(ft["lat"]):.1f}" r="{r}" style="fill:{col};stroke:#fff;stroke-width:1.5">'
+                 f'<title>{_esc(ft.get("name"))} · {lbl} · MP {fmt(ft.get("mp"), 2)}</title></circle>')
+
+    def label(pt, text, bg):
+        if not pt:
+            return
+        x, y = X(pt[1]), Y(pt[0])
+        w = len(text) * 9.6 + 12            # 16 px bold, about 9.6 px a character
+        right = x + 9 + w <= W - 4
+        rx = x + 9 if right else max(4.0, x - 9 - w)
+        ty = min(max(y - 12, 4), h - 28)
+        g.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" style="fill:{bg};stroke:#fff;stroke-width:2"/>'
+                 f'<rect x="{rx:.1f}" y="{ty:.1f}" width="{w:.0f}" height="24" rx="4" style="fill:{bg}"/>'
+                 f'<text x="{rx + 6:.1f}" y="{ty + 17.5:.1f}" style="fill:#fff;font-weight:600;font-size:16px">{_esc(text)}</text>')
+
+    label(_route_at(M, a), "Launch", "#1c2330")
+    label(_route_at(M, b), "Pig stop", "#cf222e")
+    Y_ = (d.get("profile") or {}).get("system") or {}
+    if Y_.get("end_mp") is not None and abs(Y_["end_mp"] - b) > 0.05:
+        label(_route_at(M, Y_["end_mp"]), "Hydraulic endpoint", "#57606a")
+    if pig is not None:
+        pt = _route_at(M, pig)
+        if pt:
+            g.append(f'<circle cx="{X(pt[1]):.1f}" cy="{Y(pt[0]):.1f}" r="7" style="fill:#fff;stroke:#111;stroke-width:3.5">'
+                     f'<title>Pig at MP {fmt(pig, 2)}</title></circle>')
+    # scale bar (bottom left) and north arrow (top left)
+    span_mi = dx * 69.09          # degrees of latitude (and cos-scaled longitude) to miles
+    bar = _scale_bar_mi(span_mi)
+    bl = bar / 69.09 * s          # bar length in px
+    g.append(f'<path d="M12,{h - 14:.0f}v-6M12,{h - 14:.0f}H{12 + bl:.1f}v-6" style="fill:none;stroke:var(--text);stroke-width:1.5"/>'
+             f'<text x="{12 + bl + 6:.1f}" y="{h - 10:.0f}" style="fill:var(--text);font-size:15px">{fmt(bar, 0 if bar >= 1 else 2)} mi</text>'
+             f'<path d="M18,10l6,16h-12z" style="fill:var(--text)"/>'
+             f'<text x="18" y="42" text-anchor="middle" style="fill:var(--text);font-size:15px;font-weight:600">N</text>')
+    legend = ('<span><i style="background:var(--gas)"></i>Purged (N2 behind the pig)</span>'
+              '<span><i style="background:var(--liquid)"></i>Liquid still ahead</span>'
+              + ('<span><i style="background:#6e7781"></i>Route outside the purge</span>'
+                 if mp[0] < a - 0.05 or mp[-1] > b + 0.05 else "")
+              + "".join(f'<span><i style="background:{c};height:8px;width:8px;border-radius:50%"></i>{lb}</span>'
+                        for c, lb, _ in MAP_KINDS.values() if lb in kinds))
+    return (f'<div class="legend">{legend}</div>'
+            f'<svg class="still mapstill" viewBox="0 0 {W:.0f} {h:.0f}" role="img" aria-label="Route map" '
+            f'style="font-size:13px;max-width:{W * 1.25:.0f}px">{"".join(g)}</svg>')
+
+
+def map_readout(d: dict) -> str:
+    M = d.get("map")
+    frames = (d.get("profile") or {}).get("frames") or []
+    if not M or not frames:
+        return ""
+    f = frames[frame_index(d)]
+    a, b = M["start_mp"], M["end_mp"]
+    pct = max(0.0, min(100.0, (f["pig"] - a) / (b - a) * 100)) if b > a and f.get("pig") is not None else 0.0
+    return (f'<b>{fmt(f.get("t"), 1)} hr</b> into the run · pig at <b>MP {fmt(f.get("pig"), 2)}</b> '
+            f'({fmt(pct)}% of the purge) · <b>{fmt(f.get("speed"), 2)} mph</b>')
+
+
 def charts(d: dict) -> str:
     SE = d.get("series") or {}
     mp, t = SE.get("pig_mp") or [], SE.get("t_hr") or []
@@ -344,6 +493,9 @@ def fill(d: dict) -> Dict[str, str]:
         "FOOT": f'Prepared {_esc(d.get("date"))} with Purge Simulator. Results are simulation estimates based on the job basis listed above.',
         "CHARTS": charts(d),
         "SYS_TITLE": "",
+        "MAP_HIDDEN": "" if d.get("map") else "hidden",
+        "MAP_STILL": map_still(d),
+        "MAP_READOUT": map_readout(d),
     })
     out.update(profile(d))
     return out

@@ -483,6 +483,15 @@ name.
   line at every station and valve (on the time charts, at the moment the pig passed it;
   hover a line for its name). It prints cleanly (Ctrl+P, or save as PDF), with the charts as
   they were last set.
+  When the scenario has route coordinates (a KMZ import, or a route added on the Map tab),
+  the page also has a **Map** section, like the app's Map tab: the route on a USGS topo or
+  imagery basemap, purged in blue and liquid in green, with the launch, pig stop, hydraulic
+  endpoint, stations, valves and map pins. Its slider and Play button move the same moment
+  as the pipeline profile, the line can be colored by ground elevation or pressure as a
+  percent of MOP, and hovering (or tapping) the line reads out the milepost, ground
+  elevation and pressure there. The map itself is built into the file; only the basemap
+  needs the internet (pick *None* offline). A phone mail preview that runs no scripts shows
+  a still drawing of the route at the opening moment instead.
   Your scenario notes are **left off** unless you tick *Put the scenario notes on the client
   web page*, because notes often carry internal tender reasoning.
 - **Purge Report:** the table in the client xlsx and on the client web page has one row

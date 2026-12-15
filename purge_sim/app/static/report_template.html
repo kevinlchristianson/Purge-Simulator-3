@@ -125,7 +125,20 @@ footer { color: var(--muted); font-size: 12.5px; padding: 18px 0 34px; }
   table.purge thead th { position: static; }
   #featToggle { display: none; }
 }
+/* Map (live: Leaflet, written into the page when the scenario has a route; still: an SVG) */
+#mapBox { height: 460px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); margin-top: 6px; z-index: 0; }
+#mapBox .leaflet-tooltip { font-size: 12px; }
+.maptools { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; font-size: 13.5px; margin: 0 0 6px; }
+.maptools label { color: var(--muted); }
+select { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; }
+.mk-label { font: 600 11px/1 system-ui, sans-serif; padding: 3px 5px; border-radius: 4px; color: #fff; white-space: nowrap; box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.mk-pig { width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 4px solid #111; box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0,0,0,.5); box-sizing: border-box; }
+.ramp { display: inline-flex; vertical-align: middle; margin: 0 4px; }
+.ramp i { width: 18px !important; height: 8px !important; border-radius: 0 !important; margin: 0 !important; }
+@media (max-width: 600px) { #mapBox { height: 340px; } }
+@media print { #mapBox { break-inside: avoid; } .maptools, #mapBox .leaflet-control-zoom { display: none !important; } }
 </style>
+__REPORT_LEAFLET__
 </head>
 <body>
 <header class="hero"><div class="wrap">
@@ -135,7 +148,7 @@ footer { color: var(--muted); font-size: 12.5px; padding: 18px 0 34px; }
   <div class="sub" id="sub">__REPORT_SUB__</div>
 </div></header>
 <nav><div class="wrap">
-  <a href="#summary">Summary</a><a href="#profile">Pipeline profile</a><a href="#charts">Charts</a>
+  <a href="#summary">Summary</a><a href="#profile">Pipeline profile</a><a href="#map" id="navMap" __REPORT_MAP_HIDDEN__>Map</a><a href="#charts">Charts</a>
   <a href="#basis">Job basis</a><a href="#purge">Purge report</a><a href="#notes" id="navNotes" __REPORT_NOTES_HIDDEN__>Notes</a>
 </div></nav>
 <main class="wrap">
@@ -156,6 +169,28 @@ footer { color: var(--muted); font-size: 12.5px; padding: 18px 0 34px; }
       <div class="readout" id="sysReadout"></div>
       <div class="legend" id="sysLegend"></div>
       <div class="chart" id="sysChart">__REPORT_SYS_CHART__</div>
+    </div>
+  </section>
+  <section id="map" __REPORT_MAP_HIDDEN__><h2>Map</h2>
+    <div class="card">
+      <p class="small muted" style="margin:0 0 8px">The route on the ground. Blue is purged (nitrogen behind the pig), green is liquid still ahead. Drag the slider or press Play to watch the pig move along the line; it shows the same moment as the pipeline profile. Hover or tap the line for the milepost, ground elevation and pressure there.</p>
+      <div class="controls js-only"><button id="mPlay">Play</button><input type="range" id="mStep" min="0" max="0" value="0" aria-label="Time in the run"></div>
+      <div class="maptools js-only noprint">
+        <label for="mapColor">Color the line by</label>
+        <select id="mapColor"><option value="progress">Purge progress</option><option value="elevation">Ground elevation</option><option value="mop">Pressure as % of MOP</option></select>
+        <label for="mapBase">Basemap</label>
+        <select id="mapBase"><option value="topo">USGS topo</option><option value="imagery">USGS imagery</option><option value="none">None (offline)</option></select>
+        <button id="mapFit">Fit route</button>
+      </div>
+      <div class="readout" id="mapReadout">__REPORT_MAP_READOUT__</div>
+      <div class="chart nojs-only" id="mapStill">__REPORT_MAP_STILL__</div>
+      <div class="js-only" id="mapLive">
+        <div id="mapBox"></div>
+        <div class="legend" id="mapLegend" style="margin-top:6px"></div>
+        <div class="maptools small" id="mapShow" style="margin:4px 0 0"></div>
+        <div class="small muted" id="mapHover" style="min-height:18px"></div>
+        <div id="mapTileNote"></div>
+      </div>
     </div>
   </section>
   <section id="charts"><h2>Charts</h2>
@@ -501,24 +536,194 @@ function drawSystem(f) {
     .concat((f.stations || []).map((s, k) => ({x: s.mp, label: s.name, row: 2 + (k % 2), name: "Pump station: " + s.name})));
   profileChart($("#sysChart"), $("#sysLegend"), Y, sf, f.pig, extra, markers, "Whole hydraulic system", f);
 }
-const slider = $("#step");
-slider.max = Math.max(0, P.frames.length - 1); slider.value = frame;
-slider.oninput = () => { frame = +slider.value; drawProfile(); };
+// The profile and the map share one moment of the run: either slider or Play button moves both.
+const sliders = [$("#step"), $("#mStep")], playBtns = [$("#play"), $("#mPlay")];
+function showFrame() { drawProfile(); drawMapFrame(); for (const s of sliders) s.value = frame; }
+for (const s of sliders) {
+  s.max = Math.max(0, P.frames.length - 1); s.value = frame;
+  s.oninput = () => { frame = +s.value; showFrame(); };
+}
 let playing = null;
-$("#play").onclick = () => {
-  if (playing) { clearInterval(playing); playing = null; $("#play").textContent = "Play"; return; }
+const playLabel = t => playBtns.forEach(b => { b.textContent = t; });
+function stopPlay() { clearInterval(playing); playing = null; playLabel("Play"); }
+for (const b of playBtns) b.onclick = () => {
+  if (playing) { stopPlay(); return; }
   if (frame >= P.frames.length - 1) frame = 0;
-  $("#play").textContent = "Pause";
+  playLabel("Pause");
   playing = setInterval(() => {
-    frame = Math.min(P.frames.length - 1, frame + 1); slider.value = frame; drawProfile();
-    if (frame >= P.frames.length - 1) { clearInterval(playing); playing = null; $("#play").textContent = "Play"; }
+    frame = Math.min(P.frames.length - 1, frame + 1); showFrame();
+    if (frame >= P.frames.length - 1) stopPlay();
   }, 220);
 };
+
+// ---------------------------------------------------------------- map (the app's Map tab)
+// Leaflet is written into the page (no CDN): the route, stations and the pig draw offline;
+// only the basemap tiles need the internet. Without a script the still SVG map shows instead.
+const MP_ = D.map, Lf = window.L;
+const BASEMAPS = {
+  topo: {label: "USGS topo", url: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}", max: 16, attr: "USGS The National Map"},
+  imagery: {label: "USGS imagery", url: "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}", max: 16, attr: "USGS The National Map"},
+  none: {label: "None (offline)"},
+};
+const ELEV_RAMP = ["#2c7bb6", "#00a6ca", "#00ccbc", "#90eb9d", "#f9d057", "#f29e2e", "#d7191c"];
+const MOP_BINS = [[0.5, "#1a9850"], [0.7, "#91cf60"], [0.85, "#fee08b"], [0.95, "#fc8d59"], [1.0, "#d73027"], [Infinity, "#7f0000"]];
+const MK = {pump: ["#d4580b", "Pump station"], check_valve: ["#6e7781", "Check valve"], booster: ["#8250df", "Booster site"], bpcv: ["#cf222e", "BPCV"],
+            block_valve: ["#0e7c86", "Block valve"], launcher_receiver: ["#1c2330", "Launcher / receiver"], aerial_marker: ["#bf8700", "Aerial marker"],
+            ground_marker: ["#8c959f", "Above-ground marker"], crossing: ["#0969da", "Crossing"], map_pin: ["#1a7f37", "Map pin"]};
+const LANDMARKS = ["map_pin", "block_valve", "launcher_receiver", "aerial_marker", "ground_marker", "crossing"];
+const MK_SIZE = {check_valve: 4, aerial_marker: 3.5, ground_marker: 3, crossing: 4.5, block_valve: 5.5, launcher_receiver: 5.5, map_pin: 6};
+const showKind = k => pref("map.show." + k, k === "ground_marker" ? "0" : "1") === "1";
+const MV = {map: null, base: null, fixed: null, live: null, tileErr: 0};
+function interp(xs, ys, x) {     // linear, null off the ends or across a gap
+  if (!xs || !xs.length || x < xs[0] || x > xs[xs.length - 1]) return null;
+  let j = xs.findIndex(v => v >= x); if (j <= 0) return ys[0];
+  const a = ys[j - 1], b = ys[j]; if (a == null || b == null) return a ?? b;
+  return a + (x - xs[j - 1]) / ((xs[j] - xs[j - 1]) || 1) * (b - a);
+}
+function routeAt(x) {
+  const d = MP_; let j = d.mp.findIndex(m => m >= x);
+  if (j < 0) j = d.mp.length - 1; else if (j === 0) j = 1;
+  const a = j - 1, t = (x - d.mp[a]) / ((d.mp[j] - d.mp[a]) || 1);
+  return [d.lat[a] + t * (d.lat[j] - d.lat[a]), d.lon[a] + t * (d.lon[j] - d.lon[a])];
+}
+// the route between mileposts a and b with exact ends, as one polyline's points
+function routeBetween(a, b) {
+  const d = MP_, pts = [routeAt(a)];
+  for (let i = 0; i < d.mp.length; i++) if (d.mp[i] > a && d.mp[i] < b) pts.push([d.lat[i], d.lon[i]]);
+  pts.push(routeAt(b)); return pts;
+}
+// consecutive vertices with the same color become one polyline (fast to draw)
+function colorRuns(layer, colorOf, from, to, opts) {
+  const d = MP_; let run = [], cur = null;
+  const flush = () => { if (run.length > 1) Lf.polyline(run, {...opts, color: cur}).addTo(layer); };
+  for (let i = 0; i < d.mp.length; i++) {
+    if (d.mp[i] < from || d.mp[i] > to) continue;
+    const c = colorOf(i), pt = [d.lat[i], d.lon[i]];
+    if (c !== cur) { flush(); run = run.length ? [run[run.length - 1], pt] : [pt]; cur = c; } else run.push(pt);
+  }
+  flush();
+}
+const rampColor = (v, lo, hi) => v == null ? "#888" : ELEV_RAMP[Math.min(ELEV_RAMP.length - 1, Math.max(0, Math.floor((v - lo) / ((hi - lo) || 1) * ELEV_RAMP.length)))];
+const mopColor = r => r == null ? "#888" : MOP_BINS.find(([b]) => r <= b)[1];
+const cssVar = (k, d) => getComputedStyle(document.documentElement).getPropertyValue(k).trim() || d;
+
+function initMap() {
+  if (!MP_) return;
+  if (!Lf) { $("#mapStill").classList.remove("nojs-only"); $("#mapLive").hidden = true; $(".maptools").hidden = true; return; }
+  MV.map = Lf.map("mapBox", {preferCanvas: true, zoomSnap: 0.25, scrollWheelZoom: false, dragging: !Lf.Browser.mobile});
+  Lf.control.scale({imperial: true, metric: false}).addTo(MV.map);
+  // panes keep the order whatever redraws: whole route, then the colored purge line, then markers
+  MV.map.createPane("rBase").style.zIndex = 380; MV.map.createPane("rLine").style.zIndex = 390;
+  MV.fixed = Lf.layerGroup().addTo(MV.map); MV.live = Lf.layerGroup().addTo(MV.map);
+  MV.map.fitBounds(MP_.bounds, {padding: [24, 24]});
+  MV.map.on("click", () => { if (!MV.map.scrollWheelZoom.enabled()) MV.map.scrollWheelZoom.enable(); });   // wheel zooms once the map is clicked
+  $("#mapColor").value = pref("map.color", "progress");
+  $("#mapBase").value = pref("map.base", "topo");
+  setBasemap($("#mapBase").value);
+  $("#mapColor").onchange = () => { setPref("map.color", $("#mapColor").value); drawMapFrame(); };
+  $("#mapBase").onchange = () => { setPref("map.base", $("#mapBase").value); setBasemap($("#mapBase").value); };
+  $("#mapFit").onclick = () => MV.map.fitBounds(MP_.bounds, {padding: [24, 24]});
+  drawMapFixed();
+}
+function setBasemap(k) {
+  if (MV.base) { MV.map.removeLayer(MV.base); MV.base = null; }
+  MV.tileErr = 0; $("#mapTileNote").innerHTML = "";
+  const b = BASEMAPS[k]; if (!b || !b.url) return;
+  MV.base = Lf.tileLayer(b.url, {maxNativeZoom: b.max, maxZoom: 19, attribution: b.attr});
+  MV.base.on("tileerror", () => {
+    if (++MV.tileErr === 4) $("#mapTileNote").innerHTML = `<div class="flag warn small">The ${esc(b.label)} basemap isn't loading (no internet, or the service is down). The route, stations and the pig still draw; pick another basemap or "None".</div>`;
+  });
+  MV.base.on("tileload", () => { if (MV.tileErr) { MV.tileErr = 0; $("#mapTileNote").innerHTML = ""; } });
+  MV.base.addTo(MV.map);
+}
+// What doesn't change with the moment: the whole route, the markers and their show boxes.
+function drawMapFixed() {
+  const d = MP_, L_ = MV.fixed; L_.clearLayers();
+  Lf.polyline(d.lat.map((v, i) => [v, d.lon[i]]), {color: "#6e7781", weight: 3, opacity: .7, dashArray: "4 5", pane: "rBase", interactive: false}).addTo(L_);
+  // invisible wide line under the markers for hover / tap read-outs
+  const hit = Lf.polyline(d.lat.map((v, i) => [v, d.lon[i]]), {weight: 18, opacity: 0}).addTo(L_);
+  hit.on("mousemove click", e => mapHover(e.latlng)); hit.on("mouseout", () => { $("#mapHover").textContent = ""; });
+  const lmCount = {}; for (const f of d.features) if (f.landmark) lmCount[f.kind] = (lmCount[f.kind] || 0) + 1;
+  $("#mapShow").innerHTML = Object.keys(lmCount).length ? `<label>Show</label>` + LANDMARKS.filter(k => lmCount[k]).map(k =>
+    `<label style="color:var(--text)"><input type="checkbox" data-show="${k}" ${showKind(k) ? "checked" : ""}> <i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${MK[k][0]}"></i> ${esc(MK[k][1])}s (${lmCount[k]})</label>`).join("") : "";
+  $("#mapShow").querySelectorAll("[data-show]").forEach(c => c.onchange = () => { setPref("map.show." + c.dataset.show, c.checked ? "1" : "0"); drawMapFixed(); drawMapFrame(); });
+  // landmarks first, so stations, valves and boosters draw on top of them
+  for (const f of [...d.features].sort((x, y) => (y.landmark ? 1 : 0) - (x.landmark ? 1 : 0))) {
+    if (f.kind === "purge_start" || f.kind === "purge_end") continue;
+    if (f.landmark && !showKind(f.kind)) continue;
+    const [c, l] = MK[f.kind] || ["#444", f.kind];
+    Lf.circleMarker([f.lat, f.lon], {radius: MK_SIZE[f.kind] || 7, color: "#fff", weight: f.landmark ? 1.5 : 2, fillColor: c, fillOpacity: 1})
+      .bindTooltip(() => `<b>${esc(f.name)}</b><br>${esc(l)} · MP ${fmt(f.mp, 2)}${f.kind === "pump" ? pumpNow(f.mp) : ""}`).addTo(L_);
+  }
+  const label = (mp, text, bg) => {
+    const pt = routeAt(mp);
+    Lf.marker(pt, {icon: Lf.divIcon({className: "", html: `<span class="mk-label" style="background:${bg}">${esc(text)}</span>`, iconAnchor: [-6, 10]})})
+      .bindTooltip(`${esc(text)} · MP ${fmt(mp, 2)}`).addTo(L_);
+    Lf.circleMarker(pt, {radius: 5, color: "#fff", weight: 2, fillColor: bg, fillOpacity: 1}).addTo(L_);
+  };
+  label(d.start_mp, "Launch", "#1c2330");
+  label(d.end_mp, "Pig stop", "#cf222e");
+  const Y = P.system;
+  if (Y && Y.end_mp != null && Math.abs(Y.end_mp - d.end_mp) > 0.05 && Y.end_mp <= d.mp[d.mp.length - 1] + 0.01) label(Y.end_mp, "Hydraulic endpoint", "#57606a");
+}
+function pumpNow(mp) {
+  const f = P.frames[frame], s = f && (f.stations || []).find(x => Math.abs(x.mp - mp) < 0.01);
+  return s ? `<br>${esc(s.status)} at ${fmt(f.t, 1)} hr` : "";
+}
+// What moves: the line's color and the pig.
+function drawMapFrame() {
+  if (!MV.map) return;
+  const d = MP_, f = P.frames[frame], L_ = MV.live; L_.clearLayers();
+  const a = d.start_mp, b = d.end_mp, pig = f ? Math.min(Math.max(f.pig, a), b) : null;
+  const mode = $("#mapColor").value, gasC = cssVar("--gas", "#00489a"), liqC = cssVar("--liquid", "#1e9638");
+  const thick = {weight: 6, opacity: .95, lineCap: "round", lineJoin: "round", interactive: false, pane: "rLine"};
+  let legend = "";
+  if (mode === "elevation") {
+    const e = d.elev.filter(v => v != null), lo = Math.min(...e), hi = Math.max(...e);
+    colorRuns(L_, i => rampColor(d.elev[i], lo, hi), a, b, thick);
+    legend = `<span>Ground elevation ${fmt(lo)} ft<span class="ramp">${ELEV_RAMP.map(c => `<i style="background:${c}"></i>`).join("")}</span>${fmt(hi)} ft</span>`;
+  } else if (mode === "mop" && P.mop && f) {
+    const ratio = d.mp.map(x => { const pr = interp(P.mp, f.p, x), mop = interp(P.mp, P.mop, x); return pr != null && mop > 0 ? pr / mop : null; });
+    colorRuns(L_, i => mopColor(ratio[i]), a, b, thick);
+    legend = `<span>Pressure / MOP at this moment:</span>` + MOP_BINS.map(([bnd, c], k) => `<span><i style="background:${c}"></i>${k === MOP_BINS.length - 1 ? "over 100%" : "≤ " + Math.round(bnd * 100) + "%"}</span>`).join("");
+  } else {
+    if (mode === "mop") legend = `<span class="muted">This job has no MOP data; showing purge progress.</span> `;
+    if (pig == null) Lf.polyline(routeBetween(a, b), {...thick, color: liqC}).addTo(L_);
+    else {
+      if (pig > a) Lf.polyline(routeBetween(a, pig), {...thick, color: gasC}).addTo(L_);
+      if (pig < b) Lf.polyline(routeBetween(pig, b), {...thick, color: liqC}).addTo(L_);
+    }
+    legend += `<span><i style="background:${gasC}"></i>Purged (N2 behind the pig)</span><span><i style="background:${liqC}"></i>Liquid still ahead</span>`;
+  }
+  const kinds = new Set(d.features.filter(x => !x.landmark).map(x => x.kind));
+  const outside = d.mp[0] < a - 0.05 || d.mp[d.mp.length - 1] > b + 0.05;
+  legend += (outside ? `<span><i style="background:#6e7781"></i>Route outside the purge</span>` : "")
+    + Object.entries(MK).filter(([k]) => kinds.has(k)).map(([, [c, l]]) => `<span><i style="background:${c};height:8px;width:8px;border-radius:50%"></i>${l}</span>`).join("");
+  $("#mapLegend").innerHTML = legend;
+  if (pig != null) {
+    Lf.marker(routeAt(pig), {icon: Lf.divIcon({className: "", html: `<div class="mk-pig"></div>`, iconSize: [16, 16], iconAnchor: [8, 8]}), zIndexOffset: 1000})
+      .bindTooltip(`Pig at MP ${fmt(f.pig, 2)}`, {direction: "top"}).addTo(L_);
+    const pct = b > a ? Math.max(0, Math.min(100, (pig - a) / (b - a) * 100)) : 0;
+    $("#mapReadout").innerHTML = `<b>${fmt(f.t, 1)} hr</b> into the run · pig at <b>MP ${fmt(f.pig, 2)}</b> (${fmt(pct)}% of the purge) · <b>${fmt(f.speed, 2)} mph</b> · N2 drive <b>${fmt(f.face)} psig</b>`
+      + (f.slack ? ` · <span style="color:var(--bad)">slack-line risk</span>` : "");
+  }
+}
+function mapHover(ll) {
+  const d = MP_; let best = 0, bd = Infinity;
+  for (let i = 0; i < d.lat.length; i++) { const dy = d.lat[i] - ll.lat, dx = (d.lon[i] - ll.lng) * Math.cos(ll.lat * Math.PI / 180), q = dx * dx + dy * dy; if (q < bd) { bd = q; best = i; } }
+  const x = d.mp[best], f = P.frames[frame];
+  let t = `MP ${fmt(x, 2)} · ground ${fmt(d.elev[best])} ft`;
+  const pr = f ? interp(P.mp, f.p, x) : null;
+  if (pr != null) t += ` · ${x <= f.pig ? "N2" : "liquid"} ${fmt(pr)} psig at this moment`;
+  if (P.mop) { const mop = interp(P.mp, P.mop, x); if (mop != null) t += ` · MOP ${fmt(mop)} psig`; }
+  $("#mapHover").textContent = t;
+}
+initMap();
 
 // ---------------------------------------------------------------- tables (written into the file)
 $("#showFeat").onchange = () => $("#purgeTable").classList.toggle("showfeat", $("#showFeat").checked);
 
-function drawAll() { drawCharts(); drawProfile(); document.documentElement.style.setProperty("--nav-h", $("nav").offsetHeight + "px"); }
+function drawAll() { drawCharts(); drawProfile(); drawMapFrame(); if (MV.map) MV.map.invalidateSize(); document.documentElement.style.setProperty("--nav-h", $("nav").offsetHeight + "px"); }
 drawAll();
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(drawAll, 120); });
 addEventListener("beforeprint", drawAll);
