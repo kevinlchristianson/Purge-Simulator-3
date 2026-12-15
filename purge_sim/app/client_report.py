@@ -27,7 +27,7 @@ from ..engine.log_export import exit_condition_text, injection_text
 from ..engine.purge_report import _deployed_boosters, purge_report_rows, report_features
 from ..engine.simulator import SimResults
 from .. import branding
-from . import paths
+from . import paths, report_static
 
 GRID_POINTS = 1000     # milepost grid the profile frames share
 PROFILE_FRAMES = 60    # pipeline-profile snapshots on the page's time slider
@@ -214,6 +214,27 @@ def _profile(res: SimResults) -> dict:
     return out
 
 
+def _map(inputs) -> Optional[dict]:
+    """The route on the ground, as the app's Map tab draws it (gis.map_view): a milepost,
+    latitude, longitude and ground elevation per vertex, and the stations, valves, boosters and
+    map-only landmarks placed on it. None when the scenario has no route coordinates. The
+    tab's warnings (KMZ length vs mileposts) are for the engineer, not the client."""
+    if inputs is None or len(getattr(inputs, "route_latlon", None) or []) < 2:
+        return None
+    from . import gis
+    try:
+        v = gis.map_view(inputs)
+    except Exception:     # a bad route never stops the page; it just has no map
+        return None
+    if not v.get("has_route"):
+        return None
+    feats = [{k: f[k] for k in ("kind", "name", "mp", "lat", "lon", "landmark") if k in f}
+             for f in v["features"] if f.get("lat") is not None]
+    return {"mp": v["mp"], "lat": v["lat"], "lon": v["lon"], "elev": v["elevation_ft"],
+            "bounds": v["bounds"], "start_mp": v["purge_start_mp"], "end_mp": v["purge_end_mp"],
+            "features": feats}
+
+
 def build_data(res: SimResults, scenario_name: str, inputs=None, notes: str = "",
                date: Optional[str] = None, include_features: bool = False) -> dict:
     from .workspace import results_series, results_summary   # lazy: workspace imports this module
@@ -228,7 +249,23 @@ def build_data(res: SimResults, scenario_name: str, inputs=None, notes: str = ""
         "series": results_series(res, max_points=800),
         "profile": _profile(res),
         "purge": purge_table(res, inputs, include_features),
+        "map": _map(inputs),
     }
+
+
+def _leaflet() -> str:
+    """The vendored map library (Leaflet 1.9.4, BSD-2, its copyright notice kept) written into
+    the page, so the live map needs no CDN; only the basemap tiles come from the internet.
+    Only pages with a map carry it (about 160 KB)."""
+    d = os.path.join(paths.static_dir(), "vendor", "leaflet")
+    with open(os.path.join(d, "leaflet.css"), "r", encoding="utf-8") as f:
+        css = f.read()
+    with open(os.path.join(d, "leaflet.js"), "r", encoding="utf-8") as f:
+        js = f.read()
+    js = re.sub(r"//# sourceMappingURL=\S*\s*$", "", js)        # no .map file next to the page
+    # The css's url(images/...) icons are for Leaflet's default pin and layer switcher, which
+    # the page doesn't use (it draws its own markers), so they are left as they are.
+    return f"<style>{css}</style>\n<script>{js}</script>"
 
 
 def render_html(data: dict) -> str:
@@ -238,8 +275,12 @@ def render_html(data: dict) -> str:
     # occurs inside JSON strings, where \u003c reads back as the same character).
     blob = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
     title = (data.get("title") or "Purge simulation").replace("&", "&amp;").replace("<", "&lt;")
-    fill = {"__REPORT_TITLE__": title, "__REPORT_DATA__": blob}
-    return re.sub("__REPORT_(?:TITLE|DATA)__", lambda m: fill[m.group(0)], tpl)   # one pass
+    # Text, tables and still charts go straight into the html (report_static), so the page
+    # reads in phone mail previews that run no scripts.
+    fill = {f"__REPORT_{k}__": v for k, v in report_static.fill(data).items()}
+    fill.update({"__REPORT_TITLE__": title, "__REPORT_DATA__": blob,
+                 "__REPORT_LEAFLET__": _leaflet() if data.get("map") else ""})
+    return re.sub("__REPORT_[A-Z0-9_]+__", lambda m: fill.get(m.group(0), m.group(0)), tpl)   # one pass
 
 
 def export_client_html(res: SimResults, path: str, scenario_name: str, inputs=None,
