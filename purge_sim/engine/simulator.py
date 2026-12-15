@@ -79,8 +79,9 @@ COAST_RAMP_BAND_PSI = 50.0
 # computes (local drive for target speed, the next station handoff, the roadmap's upcoming
 # climbs, capped by MOP). The coast taper then scales Q_set toward zero when the stored
 # column already covers the worst floor ahead, and below min speed Q_set goes to max rate.
-# Finally the rate may change by at most injection_ramp_scfm_per_hr (default the full range
-# over SMOOTH_RAMP_FULL_RANGE_HR; SMOOTH_RECOVERY_RAMP_MULT x faster below min speed; a cut
+# Finally the rate may change by at most injection_ramp_scfm_per_hr (default for SP alone:
+# the job's target-speed rate over HOLD_RAMP_HR; with boosters, the full range over
+# SMOOTH_RAMP_FULL_RANGE_HR; SMOOTH_RECOVERY_RAMP_MULT x faster below min speed; a cut
 # at the MOP cap is immediate, a trip not a trim).
 SMOOTH_RAMP_FULL_RANGE_HR = 2.0
 SMOOTH_RECOVERY_RAMP_MULT = 4.0
@@ -92,9 +93,6 @@ SMOOTH_TARGET_MARGIN_PSI = 10.0
 # the descent is already drawing down). A cap (MOP / max drive) applies at once.
 SMOOTH_SETPOINT_SLEW_PSI_PER_HR = 60.0
 SMOOTH_SETPOINT_DOWN_MULT = 2.0
-# Pump gain: the setpoint error (psi) at which the pump asks for its full rate on top of
-# the hold rate. Larger = gentler pump.
-SMOOTH_PUMP_FULL_RATE_ERROR_PSI = 100.0
 # Adaptive step: the pig may advance at most this fraction of the gas column per step, so a
 # short column near the launch isn't halved in pressure by one 0.1-mile step (the start-up
 # stall/lurch: 0 mph, 3 mph, 0 mph...).
@@ -104,6 +102,19 @@ MAX_STEP_COLUMN_FRACTION = 0.05
 # settles to the speed the ramping pump feeds, instead of lurching 3 mph / 0 mph / 3 mph.
 STARTUP_COLUMN_MI = 1.0
 SMOOTH_DT_MIN_HR = 1.0e-5
+# Hold controller (smooth_injection, SP the only source): how a nitrogen pumper is run. The
+# crew brings the pump up to the rate that feeds the pig at target speed at the drive the job
+# needs, then holds that drive with slow, small trims: never chasing the pig's speed step by
+# step, never off and back on for a dip.
+# The gap between setpoint and pig face is closed over this many hours (trim gain).
+HOLD_TRIM_TIME_HR = 1.0
+# Floor on the trim: a gap of this many psi asks for the whole target-speed rate again.
+HOLD_TRIM_RATE_PSI = 100.0
+# Once the pump is off (the column coasts the pig), it restarts only when the rate asked for
+# reaches this fraction of the target-speed rate, not for every small dip.
+HOLD_RESTART_FRACTION = 0.25
+# Default ramp limit: the job's target-speed rate, reached over this many hours.
+HOLD_RAMP_HR = 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -943,11 +954,14 @@ def simulate(cfg: SimConfig, progress_cb: Optional[Callable[[float], None]] = No
         # pressure and brings the pump up to the rate that feeds the pig at target speed
         # before the pig is released. Starting the ramp from zero instead lets the tiny launch
         # charge expand, the pig drops to a crawl and the first minutes flag as slack line.
+        # (With SP alone the hold controller resizes this on the first step to the rate at
+        # the drive the launch needs, not the start pressure, which can be far below it.)
         _od0, _wt0 = cfg.pipe_geometry.od_wt_at(cfg.purge_start_mp)
         prev_injection_scfm = min(cfg.max_injection_scfm, scfm_from_pig_velocity(
             mph_to_fts(cfg.target_speed_mph), pipe_area_ft2(_od0, _wt0),
             psig_to_psia(cfg.n2_initial_pressure_psig), cfg.n2_temperature_f))
     drive_setpoint_psig: Optional[float] = None  # smooth controller's requested drive
+    hold_ramp_scfm_per_hr: Optional[float] = None  # smooth controller's pump ramp limit
 
     for step_num in range(cfg.max_steps):
         pig_elevation_ft = elevation_at(pig_mp)
@@ -1367,13 +1381,14 @@ def simulate(cfg: SimConfig, progress_cb: Optional[Callable[[float], None]] = No
             # Drive pressure drives the pig. The engine requests a drive-pressure SETPOINT
             # that moves slowly (slew-limited toward the lean aim: local drive for target
             # speed, next station handoff, roadmap climbs, MOP cap), and the nitrogen pump
-            # trims its rate slowly toward delivering it: the rate that holds the current
-            # pressure at the pig's current speed, plus a gain on the setpoint error, then
-            # the ramp limit below. Above the setpoint the pump backs off and the stored
-            # column coasts the pig; below it the pump builds.
+            # trims its rate slowly toward delivering it (see HOLD_* above): the rate that
+            # feeds the pig at target speed at the setpoint, plus a gentle trim on the
+            # setpoint error, then the ramp limit below. Above the setpoint the pump backs off
+            # and the stored column coasts the pig; below it the pump builds. Once off, it
+            # stays off until it's really needed (HOLD_RESTART_FRACTION).
             _aim = pig_face_target_psig
             if drive_setpoint_psig is None:
-                drive_setpoint_psig = min(_aim, max(pig_face_psig, 0.0))
+                drive_setpoint_psig = max(_aim, pig_face_psig, 0.0)
             _slew = (cfg.drive_setpoint_slew_psi_per_hr
                      if cfg.drive_setpoint_slew_psi_per_hr is not None
                      else SMOOTH_SETPOINT_SLEW_PSI_PER_HR) * dt_hr
@@ -1381,16 +1396,37 @@ def simulate(cfg: SimConfig, progress_cb: Optional[Callable[[float], None]] = No
                                       drive_setpoint_psig + _slew)
             if math.isfinite(mop_cap) and mop_cap > 0:
                 drive_setpoint_psig = min(drive_setpoint_psig, mop_cap)   # a cap is immediate
-            # The hold rate is sized at the pig's speed, capped at max speed: a pig running
-            # away over max (a fixed exit that holds nothing back) is not something the N2
-            # pump chases; it keeps feeding the displacement at the speed the job allows and
-            # lets the runaway draw the column down.
-            _q_hold = scfm_from_pig_velocity(
-                min(pig_result.pig_speed_fts, mph_to_fts(cfg.max_speed_mph)), area_ft2,
-                psig_to_psia(max(pig_face_psig, 0.0)), cfg.n2_temperature_f,
-            )
-            _gain = cfg.max_injection_scfm / SMOOTH_PUMP_FULL_RATE_ERROR_PSI
-            _q_set = _q_hold + _gain * (drive_setpoint_psig - pig_face_psig)
+            # Feed-forward: the rate that feeds the pig at TARGET speed with gas at the
+            # setpoint. It moves only as the setpoint (and pipe size) moves, never with the
+            # pig's speed from one step to the next.
+            _q_ff = scfm_from_pig_velocity(mph_to_fts(cfg.target_speed_mph), area_ft2,
+                                           psig_to_psia(drive_setpoint_psig), cfg.n2_temperature_f)
+            # Trim: close the gap between the setpoint and the pig face over
+            # HOLD_TRIM_TIME_HR, using the column's own size (SCF per psi), so a long column
+            # is trimmed as gently as a short one.
+            _col_vol = sum(sg.volume_ft3 for sg in segs.segments)
+            _p_face_psia = psig_to_psia(max(pig_face_psig, 0.0))
+            _scf_per_psi = max(1e-6, scf_from_pressure_volume(_p_face_psia + 1.0, _col_vol, cfg.n2_temperature_f)
+                               - scf_from_pressure_volume(_p_face_psia, _col_vol, cfg.n2_temperature_f))
+            _trim_hr = HOLD_TRIM_TIME_HR
+            if below_min or pig_result.pig_speed_mph < cfg.min_speed_mph:
+                _trim_hr /= SMOOTH_RECOVERY_RAMP_MULT     # under min speed: close the gap faster
+            # ...and never weaker than HOLD_TRIM_RATE_PSI: a short launch column takes almost
+            # no gas to pressurize, but the rate it is fed still has to cover the gap.
+            _q_trim = (drive_setpoint_psig - pig_face_psig) * max(
+                _scf_per_psi / (60.0 * _trim_hr),
+                _q_ff / HOLD_TRIM_RATE_PSI * HOLD_TRIM_TIME_HR / _trim_hr)
+            _q_set = _q_ff + _q_trim
+            if prev_injection_scfm <= 0.0 and _q_set < HOLD_RESTART_FRACTION * _q_ff:
+                _q_set = 0.0   # once off, the pump stays off until it's really needed again
+            if hold_ramp_scfm_per_hr is None:
+                # The pump's ramp limit, sized to this job: the target-speed rate at the
+                # first setpoint, reached over HOLD_RAMP_HR (unless the scenario sets one).
+                hold_ramp_scfm_per_hr = (cfg.injection_ramp_scfm_per_hr
+                                         if cfg.injection_ramp_scfm_per_hr is not None
+                                         else max(_q_ff, 100.0) / HOLD_RAMP_HR)
+                # Launch: the crew brings the pump up to that rate before releasing the pig.
+                prev_injection_scfm = min(cfg.max_injection_scfm, _q_ff)
             scf_inject = max(0.0, _q_set) * dt_hr * 60.0
         elif not pig_result.meter_valve_active and not _booster_behind:
             target_scf = inj_seg.scf_at_pressure(fill_pressure_psig)
@@ -1441,7 +1477,8 @@ def simulate(cfg: SimConfig, progress_cb: Optional[Callable[[float], None]] = No
         # Smooth: the SP rate may move at most the ramp from the previous step's rate — the
         # operator trims the pumper, never slams it (also applied to lean runs with boosters).
         if _smooth:
-            _ramp = _ramp_scfm_per_hr
+            _ramp = (hold_ramp_scfm_per_hr if (_rate_control and hold_ramp_scfm_per_hr is not None)
+                     else _ramp_scfm_per_hr)
             if below_min or pig_result.pig_speed_mph < cfg.min_speed_mph:
                 _ramp *= SMOOTH_RECOVERY_RAMP_MULT       # start-up / recovery: bring the pump up fast
             _want = scf_inject / max(1e-12, dt_hr * 60.0)

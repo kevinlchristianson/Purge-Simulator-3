@@ -67,3 +67,10 @@ def test_planner_finds_one_flat_rate_for_thunderbird():
     view = rp.plan_to_dict(plan)
     assert view["schedule"] == [[h, r] for h, r in plan.best.schedule]
     assert view["best"]["passed"] and all(r["ok"] for r in view["best"]["rules"])
+
+
+def test_clip_schedule_stops_when_the_pig_arrives():
+    from purge_sim.engine.rate_planner import clip_schedule
+    assert clip_schedule([(13.2, 2050.0)], 10.5) == [(10.5, 2050.0)]
+    assert clip_schedule([(4.0, 6000.0), (5.0, 5000.0)], 20.0) == [(4.0, 6000.0), (5.0, 5000.0)]
+    assert clip_schedule([(4.0, 6000.0), (5.0, 5000.0)], 6.0) == [(4.0, 6000.0), (2.0, 5000.0)]
